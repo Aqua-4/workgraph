@@ -42,13 +42,14 @@ no native tracking backend for that environment.
 | Linux GNOME Wayland | No native backend; XWayland results may be incomplete | No native backend | Investigate a GNOME Shell integration and supported idle mechanism; validate per desktop version. |
 | Linux KDE Plasma Wayland | Native KWin bridge implemented | Native input-idle monitor implemented | Initial window and input-idle events verified on Plasma 6.6.7. Validate lock, sleep, and other Plasma versions. |
 | Other Wayland compositors, including wlroots-based desktops | No native backend; XWayland results may be incomplete | No native backend | Investigate compositor-supported protocols or integrations separately; title, PID and idle availability can differ. |
-| macOS | Not implemented | Not implemented | Add a native provider, assess OS privacy permissions and add browser profile paths. Verify supported macOS versions. |
+| macOS | Implemented; verified on one macOS 27 desktop | Implemented | Uses `lsappinfo` (System Events fallback) for app and PID, System Events for titles, and CoreGraphics last-input age for idle. Titles need the Accessibility/Automation grant for the terminal or app running the collector; without it the title is unavailable. Verify other macOS versions, lock, sleep and fast user switching. |
 | BSD and other desktop OSs | Not implemented | Not implemented | Assess runtime, desktop protocol and native APIs before planning support. |
 | Headless, SSH, containers and WSL | No dependable desktop tracking by default | No dependable desktop tracking by default | Identify the actual graphical session and run a suitable collector with access to it; otherwise expose capabilities as unavailable. |
 
 The provider factory selects a native KDE provider for KDE Wayland sessions,
-the X11-oriented provider for other Linux sessions, and a Windows provider on
-Windows. Other operating systems use an unsupported provider. The X11 tools
+the X11-oriented provider for other Linux sessions, a Windows provider on
+Windows, and a macOS provider on macOS. Other operating systems use an
+unsupported provider. The X11 tools
 must not be presented as native Wayland support. See
 [platforms.py](../collector/platforms.py).
 
@@ -68,10 +69,10 @@ on as a native idle source.
 
 | Feature | Current behavior | Compatibility considerations |
 | --- | --- | --- |
-| Active app and process | Windows foreground PID or Linux X11 window PID resolved with `psutil` | Missing window properties, inaccessible processes, desktop isolation or a missing provider can yield `Unknown`. |
-| Window title | Win32 window text or X11 properties/`xdotool` | Titles may be unavailable, restricted or empty; access and permissions vary by platform. |
-| Idle | Win32 last-input time, KDE Wayland input-idle notifications, or Linux X11 `xprintidle` | May be unavailable. KDE Wayland reports a conservative elapsed-time lower bound, not exact idle seconds. |
-| Browser domain | Extracts a domain from the title, then tries browser history for recognized browsers | History paths are currently configured for selected browsers on Windows and Linux, not macOS. Results are best-effort, not a reliable active-tab API; private browsing, inaccessible profiles and missing foreground data can limit them. |
+| Active app and process | Windows foreground PID, Linux X11 window PID or macOS frontmost-app PID resolved with `psutil` | Missing window properties, inaccessible processes, desktop isolation or a missing provider can yield `Unknown`. |
+| Window title | Win32 window text, X11 properties/`xdotool` or macOS System Events (`front window`) | Titles may be unavailable, restricted or empty; access and permissions vary by platform. |
+| Idle | Win32 last-input time, macOS CoreGraphics last-input age, KDE Wayland input-idle notifications, or Linux X11 `xprintidle` | May be unavailable. KDE Wayland reports a conservative elapsed-time lower bound, not exact idle seconds. |
+| Browser domain | Extracts a domain from the title, then tries browser history for recognized browsers | History paths are configured for Chrome, Chromium, Brave, Edge and Firefox on Windows, Linux and macOS; Safari, Arc, Opera and Vivaldi have none. On macOS the history files may need Full Disk Access. Results are best-effort, not a reliable active-tab API; private browsing, inaccessible profiles and missing foreground data can limit them. |
 | Git context | Resolves a working directory from process/editor information or falls back to the collector's working directory, then invokes Git | Requires Git and accessible repository metadata. The fallback can describe the collector's repository rather than the foreground application. |
 | Sessions and attribution | Aggregates and tags collected samples | Quality depends on the underlying app, title, browser, Git and idle signals. Missing data can affect context switches, categorization and reports. |
 
@@ -95,8 +96,8 @@ See [browser_tracker.py](../collector/browser_tracker.py),
    unavailable reasons and no assumption that XWayland covers all windows.
 3. Investigate and implement KDE Plasma Wayland and GNOME Wayland providers;
    validate each supported desktop version and its permissions separately.
-4. Add a macOS provider and browser profile support after validating native API
-   access and required privacy permissions.
+4. Validate the macOS provider on more macOS versions (lock, sleep, fast user
+   switching) and add Safari history support.
 5. Evaluate additional compositors and OSs based on actual demand. Treat legacy
    Windows as a separate, explicitly scoped project rather than a backend toggle.
 

@@ -666,9 +666,11 @@ uv sync --extra windows
 
 Linux support is included through common X11 tools. Active-window tracking uses `xprop` or `xdotool` when available, and idle detection uses `xprintidle` when available.
 
+macOS support needs no extra packages. The frontmost app and idle time work out of the box. Window titles use System Events, so grant Accessibility (and Automation for System Events) to the terminal or app that runs WorkGraph under System Settings > Privacy & Security; without it, titles are simply unavailable. Browser History on macOS may additionally need Full Disk Access.
+
 Browser domain tracking is best-effort and privacy-preserving. WorkGraph first checks the active browser window title for a visible URL/domain. If the title does not contain one, it copies the browser History SQLite database, reads recent URL metadata, extracts only the domain, and stores only that domain in `activity.db`.
 
-Supported v1 browser history paths include Brave, Chrome/Chromium, Edge, and Firefox on Windows and Linux. Brave usually does not expose the URL in the window title, so the History fallback is the expected path for Brave domain detection.
+Supported v1 browser history paths include Brave, Chrome/Chromium, Edge, and Firefox on Windows, Linux and macOS. Brave usually does not expose the URL in the window title, so the History fallback is the expected path for Brave domain detection.
 
 ### Running as a Background Service
 

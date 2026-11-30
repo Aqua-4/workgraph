@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import platform
 import re
@@ -128,6 +129,93 @@ class LinuxPlatformProvider:
         return int(match.group(1)) if match else None
 
 
+_MACOS_CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+_MACOS_COMBINED_SESSION_STATE = 0
+_MACOS_ANY_INPUT_EVENT = 0xFFFFFFFF
+
+
+class MacOSPlatformProvider:
+    """Foreground app and input-idle detection on macOS.
+
+    The foreground app and PID come from ``lsappinfo`` (no permission needed),
+    falling back to System Events. Window titles use System Events and need the
+    Accessibility/Automation grant; without it the title is simply unavailable.
+    Idle time comes from CoreGraphics' last-input event age.
+    """
+
+    def get_active_window(self) -> ActiveWindow:
+        front = self._front_app()
+        if front is None:
+            return ActiveWindow(UNKNOWN_APP, None, None, None, "darwin")
+
+        pid, display_name = front
+        process_name = _process_name(pid) or display_name
+        app_name = display_name.lower() if display_name else None
+        return ActiveWindow(
+            app_name=app_name or _app_name_from_process(process_name),
+            process_name=process_name,
+            window_title=normalize_text(self._window_title(pid)),
+            process_id=pid,
+            platform="darwin",
+        )
+
+    def get_idle_seconds(self) -> int | None:
+        seconds = _macos_seconds_since_last_input()
+        if seconds is None or math.isnan(seconds) or seconds < 0:
+            return None
+        return int(seconds)
+
+    @staticmethod
+    def _front_app() -> tuple[int, str | None] | None:
+        asn_output = _run_command(["lsappinfo", "front"])
+        asn_match = re.search(r"ASN:[0-9a-fA-Fx-]+", asn_output or "")
+        if asn_match:
+            output = _run_command(
+                ["lsappinfo", "info", "-only", "pid", "-only", "name", asn_match[0]]
+            )
+            pid_match = re.search(r"\bpid\s*=\s*(\d+)", output or "")
+            if pid_match:
+                name_match = re.search(r'^\s*"([^"]+)"', output or "")
+                name = name_match.group(1) if name_match else None
+                return int(pid_match.group(1)), name
+
+        output = _run_command(
+            [
+                "osascript",
+                "-e",
+                'tell application "System Events" to get {unix id, name} '
+                "of first application process whose frontmost is true",
+            ]
+        )
+        match = re.match(r"\s*(\d+),\s*(.+?)\s*$", output or "")
+        if match:
+            return int(match.group(1)), match.group(2)
+        return None
+
+    @staticmethod
+    def _window_title(pid: int) -> str | None:
+        return _run_command(
+            [
+                "osascript",
+                "-e",
+                'tell application "System Events" to tell '
+                f"(first application process whose unix id is {pid}) "
+                "to get name of front window",
+            ]
+        )
+
+
+def _macos_seconds_since_last_input() -> float | None:
+    try:
+        core_graphics = ctypes.CDLL(_MACOS_CORE_GRAPHICS)
+        function = core_graphics.CGEventSourceSecondsSinceLastEventType
+        function.restype = ctypes.c_double
+        function.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+        return float(function(_MACOS_COMBINED_SESSION_STATE, _MACOS_ANY_INPUT_EVENT))
+    except (OSError, AttributeError):
+        return None
+
+
 class KDEWaylandPlatformProvider:
     requires_idle_for_collection = True
 
@@ -171,6 +259,8 @@ def create_platform_provider(system_name: str | None = None) -> PlatformProvider
     system = (system_name if system_name is not None else platform.system()).lower()
     if system == "windows":
         return WindowsPlatformProvider()
+    if system == "darwin":
+        return MacOSPlatformProvider()
     if system == "linux":
         if is_kde_wayland_session():
             return KDEWaylandPlatformProvider()

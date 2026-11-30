@@ -29,6 +29,10 @@ def _windows_roaming_app_data() -> Path:
     return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
 
 
+def _macos_app_support() -> Path:
+    return Path.home() / "Library" / "Application Support"
+
+
 def _linux_config_home() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
 
@@ -36,7 +40,7 @@ def _linux_config_home() -> Path:
 BROWSER_PROFILES = {
     "arc": BrowserProfile(frozenset({"arc"}), None, {}),
     "brave": BrowserProfile(
-        frozenset({"brave", "brave-browser", "brave.exe"}),
+        frozenset({"brave", "brave-browser", "brave browser", "brave.exe"}),
         "History",
         {
             "windows": lambda: (
@@ -46,16 +50,18 @@ BROWSER_PROFILES = {
                 / "User Data"
             ),
             "linux": lambda: _linux_config_home() / "BraveSoftware" / "Brave-Browser",
+            "darwin": lambda: _macos_app_support() / "BraveSoftware" / "Brave-Browser",
         },
     ),
     "chrome": BrowserProfile(
-        frozenset({"chrome", "chrome.exe", "google-chrome"}),
+        frozenset({"chrome", "chrome.exe", "google-chrome", "google chrome"}),
         "History",
         {
             "windows": lambda: (
                 _windows_local_app_data() / "Google" / "Chrome" / "User Data"
             ),
             "linux": lambda: _linux_config_home() / "google-chrome",
+            "darwin": lambda: _macos_app_support() / "Google" / "Chrome",
         },
     ),
     "chromium": BrowserProfile(
@@ -64,16 +70,18 @@ BROWSER_PROFILES = {
         {
             "windows": lambda: _windows_local_app_data() / "Chromium" / "User Data",
             "linux": lambda: _linux_config_home() / "chromium",
+            "darwin": lambda: _macos_app_support() / "Chromium",
         },
     ),
     "edge": BrowserProfile(
-        frozenset({"msedge", "msedge.exe"}),
+        frozenset({"msedge", "msedge.exe", "microsoft edge"}),
         "History",
         {
             "windows": lambda: (
                 _windows_local_app_data() / "Microsoft" / "Edge" / "User Data"
             ),
             "linux": lambda: _linux_config_home() / "microsoft-edge",
+            "darwin": lambda: _macos_app_support() / "Microsoft Edge",
         },
     ),
     "firefox": BrowserProfile(
@@ -84,6 +92,7 @@ BROWSER_PROFILES = {
                 _windows_roaming_app_data() / "Mozilla" / "Firefox" / "Profiles"
             ),
             "linux": lambda: Path.home() / ".mozilla" / "firefox",
+            "darwin": lambda: _macos_app_support() / "Firefox" / "Profiles",
         },
     ),
     "iexplorer": BrowserProfile(frozenset({"iexplore.exe"}), None, {}),

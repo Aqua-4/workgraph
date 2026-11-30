@@ -7,6 +7,7 @@ import pytest
 from collector.platforms import (
     KDEWaylandPlatformProvider,
     LinuxPlatformProvider,
+    MacOSPlatformProvider,
     UnsupportedPlatformProvider,
     WindowsPlatformProvider,
     create_platform_provider,
@@ -86,7 +87,8 @@ def test_identify_kde_wayland_session(
     [
         ("Windows", WindowsPlatformProvider),
         ("Linux", LinuxPlatformProvider),
-        ("Darwin", UnsupportedPlatformProvider),
+        ("Darwin", MacOSPlatformProvider),
+        ("FreeBSD", UnsupportedPlatformProvider),
     ],
 )
 def test_platform_provider_factory(system_name: str, provider_type: type) -> None:
@@ -106,13 +108,108 @@ def test_platform_provider_factory_selects_kde_wayland() -> None:
 
 
 def test_unsupported_platform_reports_window_and_idle_unavailable() -> None:
-    provider = create_platform_provider("Darwin")
+    provider = create_platform_provider("FreeBSD")
 
     active_window = provider.get_active_window()
 
     assert active_window.app_name == "Unknown"
-    assert active_window.platform == "darwin"
+    assert active_window.platform == "freebsd"
     assert provider.get_idle_seconds() is None
+
+
+LSAPPINFO_FRONT = (
+    '"Google Chrome" ASN:0x0-0x3f03f: (in front) \n'
+    "    bundleID=[ NULL ] \n"
+    "    pid = 7078 !cgsConnection !signalled type=[ NULL ] \n"
+)
+
+
+def _macos_commands(responses: dict[str, str | None]):
+    def run(args: list[str]) -> str | None:
+        key = args[0] if args[0] != "lsappinfo" else f"lsappinfo {args[1]}"
+        return responses.get(key)
+
+    return run
+
+
+def test_macos_provider_reads_front_app_title_and_pid() -> None:
+    commands = _macos_commands(
+        {
+            "lsappinfo front": "ASN:0x0-0x3f03f:",
+            "lsappinfo info": LSAPPINFO_FRONT,
+            "osascript": "Docs - Google Chrome",
+        }
+    )
+    with (
+        patch("collector.platforms._run_command", side_effect=commands),
+        patch("collector.platforms._process_name", return_value="Google Chrome"),
+    ):
+        active_window = MacOSPlatformProvider().get_active_window()
+
+    assert active_window.app_name == "google chrome"
+    assert active_window.process_name == "Google Chrome"
+    assert active_window.window_title == "docs - google chrome"
+    assert active_window.process_id == 7078
+    assert active_window.platform == "darwin"
+
+
+def test_macos_provider_keeps_app_when_title_is_not_permitted() -> None:
+    commands = _macos_commands(
+        {
+            "lsappinfo front": "ASN:0x0-0x3f03f:",
+            "lsappinfo info": LSAPPINFO_FRONT,
+            "osascript": None,
+        }
+    )
+    with (
+        patch("collector.platforms._run_command", side_effect=commands),
+        patch("collector.platforms._process_name", return_value=None),
+    ):
+        active_window = MacOSPlatformProvider().get_active_window()
+
+    assert active_window.app_name == "google chrome"
+    assert active_window.process_name == "Google Chrome"
+    assert active_window.window_title is None
+    assert active_window.process_id == 7078
+
+
+def test_macos_provider_falls_back_to_system_events_for_front_app() -> None:
+    commands = _macos_commands(
+        {
+            "lsappinfo front": "[ NULL ]",
+            "osascript": "7078, Cursor",
+        }
+    )
+    with (
+        patch("collector.platforms._run_command", side_effect=commands),
+        patch("collector.platforms._process_name", return_value="Cursor"),
+    ):
+        active_window = MacOSPlatformProvider().get_active_window()
+
+    assert active_window.app_name == "cursor"
+    assert active_window.process_id == 7078
+
+
+def test_macos_provider_reports_unknown_when_no_front_app() -> None:
+    with patch("collector.platforms._run_command", return_value=None):
+        active_window = MacOSPlatformProvider().get_active_window()
+
+    assert active_window.app_name == "Unknown"
+    assert active_window.process_id is None
+    assert active_window.platform == "darwin"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [(12.9, 12), (0.0, 0), (-1.0, None), (float("nan"), None), (None, None)],
+)
+def test_macos_idle_uses_last_input_event_age(
+    seconds: float | None, expected: int | None
+) -> None:
+    with patch(
+        "collector.platforms._macos_seconds_since_last_input", return_value=seconds
+    ):
+        assert MacOSPlatformProvider().get_idle_seconds() == expected
 
 
 def test_linux_active_window_uses_xdotool_when_xprop_fails() -> None:

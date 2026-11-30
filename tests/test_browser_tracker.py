@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from collector.browser_tracker import (
+    BROWSER_PROCESSES,
     _chromium_timestamp,
     domain_from_browser_history,
     extract_domain,
@@ -53,9 +54,38 @@ class BrowserTrackerTests(unittest.TestCase):
 
         self.assertEqual(paths, [history_path])
 
+    def test_macos_chrome_history_path_uses_application_support(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "Library" / "Application Support"
+            history_path = root / "Google" / "Chrome" / "Default" / "History"
+            history_path.parent.mkdir(parents=True)
+            history_path.touch()
+
+            with patch("pathlib.Path.home", return_value=Path(temp_dir)):
+                paths = history_paths("Google Chrome", "darwin")
+
+        self.assertEqual(paths, [history_path])
+
+    def test_macos_firefox_history_path_uses_application_support(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "Library" / "Application Support"
+            history_path = root / "Firefox" / "Profiles" / "x.default" / "places.sqlite"
+            history_path.parent.mkdir(parents=True)
+            history_path.touch()
+
+            with patch("pathlib.Path.home", return_value=Path(temp_dir)):
+                paths = history_paths("firefox", "darwin")
+
+        self.assertEqual(paths, [history_path])
+
+    def test_macos_browser_process_names_are_recognized(self) -> None:
+        for name in ("Google Chrome", "Microsoft Edge", "Brave Browser", "Safari"):
+            self.assertIn(name.lower(), BROWSER_PROCESSES)
+
     def test_history_paths_are_empty_for_unknown_browser_or_os(self) -> None:
         self.assertEqual(history_paths("unknown-browser", "linux"), [])
-        self.assertEqual(history_paths("chrome", "darwin"), [])
+        self.assertEqual(history_paths("chrome", "freebsd"), [])
+        self.assertEqual(history_paths("safari", "darwin"), [])
 
     def test_domain_from_brave_history_matches_window_title(self) -> None:
         with TemporaryDirectory() as temp_dir:
