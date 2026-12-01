@@ -28,6 +28,7 @@ from services.reporting import (
     goal_drift_markdown,
     write_weekly_report,
 )
+from services.service_lock import service_lock
 from services.sync_daemon import SyncDaemon, SyncDaemonSettings
 from services.sync_worker import HttpSyncClient, SyncWorker, SyncWorkerSettings
 from services.wellbeing import WellbeingSettings
@@ -538,14 +539,15 @@ def main() -> None:
         settings = load_settings(args.config)
         configure_logging(settings.log_path, settings.log_level)
 
-        service = CollectorService(settings)
-        if args.once:
-            service.collect_once()
-            service.flush()
-            service.repository.close()
-            service.wellbeing_delivery.close()
-        else:
-            service.run_forever()
+        with service_lock("collector", str(Path(settings.database_path).resolve())):
+            service = CollectorService(settings)
+            if args.once:
+                service.collect_once()
+                service.flush()
+                service.repository.close()
+                service.wellbeing_delivery.close()
+            else:
+                service.run_forever()
 
 
 def run_export_command(args: argparse.Namespace) -> None:
@@ -1405,9 +1407,12 @@ def run_sync_daemon_command(args: argparse.Namespace) -> None:
     )
 
     print("Starting sync daemon. Press Ctrl+C to stop.")
-    with ActivityRepository(
-        settings.database_path, identity_path=settings.identity_path
-    ) as repository:
+    with (
+        service_lock("sync-daemon", str(Path(settings.database_path).resolve())),
+        ActivityRepository(
+            settings.database_path, identity_path=settings.identity_path
+        ) as repository,
+    ):
         worker = SyncWorker(repository, client, worker_settings)
         daemon = SyncDaemon(worker, daemon_settings)
         daemon.run_forever()
@@ -2036,18 +2041,19 @@ def _parse_datetime(value: str) -> datetime:
 
 def start_web_dashboard(port: int = 8000) -> None:
     """Start the web dashboard server."""
-    try:
-        import uvicorn
+    with service_lock("dashboard", str(port)):
+        try:
+            import uvicorn
 
-        from api.app import app
-    except ImportError:
-        print("Error: FastAPI and Uvicorn required for web dashboard.")
-        print("Install with: uv sync")
-        return
+            from api.app import app
+        except ImportError:
+            print("Error: FastAPI and Uvicorn required for web dashboard.")
+            print("Install with: uv sync")
+            return
 
-    LOGGER.info("Starting WorkGraph Dashboard on http://127.0.0.1:%s", port)
-    LOGGER.info("Press Ctrl+C to stop the server")
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+        LOGGER.info("Starting WorkGraph Dashboard on http://127.0.0.1:%s", port)
+        LOGGER.info("Press Ctrl+C to stop the server")
+        uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
 
 
 def load_settings(path: str) -> CollectorSettings:

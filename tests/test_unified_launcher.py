@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,14 +8,69 @@ from unittest.mock import Mock, patch
 
 from services.collector_supervisor import CollectorSupervisor
 from services.linux_session import DesktopSession, SessionDiscovery
+from services.service_lock import ALREADY_RUNNING
 from services.unified_launcher import (
     _has_sync_config,
     _resolve_settings_path,
+    _start_sync_daemon,
     run_unified,
 )
 
 
 class UnifiedLauncherTests(unittest.TestCase):
+    def test_sync_daemon_receives_config_after_subcommand(self) -> None:
+        with patch("services.unified_launcher.subprocess.Popen") as start:
+            _start_sync_daemon("custom.yaml")
+        start.assert_called_once_with(
+            [sys.executable, "-m", "main", "sync", "daemon", "--config", "custom.yaml"]
+        )
+
+    def test_existing_services_are_not_restarted_or_terminated(self) -> None:
+        collector = Mock(pid=123)
+        dashboard = Mock(pid=124)
+        sync = Mock(pid=125)
+        for process in (collector, dashboard, sync):
+            process.poll.return_value = ALREADY_RUNNING
+        with (
+            patch(
+                "services.unified_launcher.subprocess.Popen", return_value=collector
+            ) as start,
+            patch(
+                "services.unified_launcher._start_dashboard", return_value=dashboard
+            ) as web,
+            patch(
+                "services.unified_launcher._start_sync_daemon", return_value=sync
+            ) as daemon,
+            patch("services.unified_launcher._has_sync_config", return_value=True),
+            patch("services.unified_launcher.time.sleep"),
+            patch("services.unified_launcher.error_beep") as beep,
+        ):
+            run_unified()
+        start.assert_called_once()
+        web.assert_called_once()
+        daemon.assert_called_once()
+        beep.assert_not_called()
+        for process in (collector, dashboard, sync):
+            process.terminate.assert_not_called()
+
+    def test_shutdown_leaves_cron_collector_running(self) -> None:
+        collector = Mock(pid=123)
+        collector.poll.return_value = ALREADY_RUNNING
+        dashboard = Mock(pid=124)
+        dashboard.poll.return_value = None
+        with (
+            patch("services.unified_launcher.subprocess.Popen", return_value=collector),
+            patch("services.unified_launcher._start_dashboard", return_value=dashboard),
+            patch(
+                "services.unified_launcher.time.sleep",
+                side_effect=[None, KeyboardInterrupt],
+            ),
+        ):
+            run_unified(enable_sync=False)
+        collector.terminate.assert_not_called()
+        collector.wait.assert_not_called()
+        dashboard.terminate.assert_called_once()
+
     def test_linux_launcher_recovers_stale_cron_display_authority(self) -> None:
         with TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)

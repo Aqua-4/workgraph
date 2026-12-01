@@ -574,6 +574,19 @@ The collector runs in self-healing mode (auto-restarts on crashes), while the da
 
 Unified mode also auto-starts the sync daemon when `sync_base_url` and `sync_token` are present in the resolved config (prefers `config/my-settings.yaml` when using default config path).
 
+Service startup is singleton: collector and sync daemon instances are limited to
+one each per resolved database path, and dashboards to one per port. If cron
+already started `run.sh`, running `run-dashboard.sh` starts the missing services
+and leaves the existing collector under cron's supervision. Duplicate launches
+are reported as already running, not repeatedly restarted. Ctrl+C stops only the
+services owned by that unified launcher, not externally managed instances.
+Time announcements, startup speech, and break, water, and workout reminders run
+inside the collector and share its singleton protection for the same database.
+On macOS, locks use `/tmp` so cron and terminal launches share them even when
+their `TMPDIR` values differ.
+Locks are released automatically when a process exits, including after a crash.
+Restart processes that were running before this change once to enable locking.
+
 Dashboard mode is enforced from settings (not selectable in UI), so each device role is explicit and stable.
 
 Set `dashboard_mode` in your settings file (`config/my-settings.yaml` recommended):

@@ -9,6 +9,43 @@ import pytest
 
 from services.collector_supervisor import CollectorSupervisor, _lock_collector
 from services.linux_session import DesktopSession, SessionDiscovery
+from services.service_lock import ALREADY_RUNNING, service_lock
+
+
+def test_duplicate_supervisor_does_not_start_collector(tmp_path):
+    database = str(tmp_path / "activity.db")
+    supervisor = CollectorSupervisor()
+    with (
+        service_lock("collector-supervisor", database),
+        patch.object(supervisor, "_configure_logging"),
+        patch.object(supervisor, "_register_signal_handlers"),
+        patch(
+            "main.load_settings",
+            return_value=Mock(database_path=database, poll_interval_seconds=5),
+        ),
+        patch.object(supervisor, "_run_with_lock") as run,
+    ):
+        assert supervisor.run_forever() == ALREADY_RUNNING
+    run.assert_not_called()
+
+
+def test_supervisor_does_not_restart_existing_direct_collector():
+    supervisor = CollectorSupervisor()
+    process = Mock(pid=101)
+    with (
+        patch(
+            "services.collector_supervisor.subprocess.Popen", return_value=process
+        ) as start,
+        patch.object(
+            supervisor,
+            "_monitor",
+            return_value=("exited unexpectedly", ALREADY_RUNNING),
+        ),
+        patch("services.collector_supervisor.error_beep") as beep,
+    ):
+        assert supervisor._run_with_lock(120, discover_desktop=False) == ALREADY_RUNNING
+    start.assert_called_once()
+    beep.assert_not_called()
 
 
 def test_temporary_wayland_failure_does_not_restart_collector(tmp_path):

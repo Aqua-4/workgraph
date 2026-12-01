@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import logging
 import os
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -17,6 +15,7 @@ from pathlib import Path
 
 from services.linux_session import SESSION_VARIABLES, DesktopSession, discover_session
 from services.logging_config import configure_logging
+from services.service_lock import ALREADY_RUNNING, acquire_service_lock
 from services.wellbeing_delivery import error_beep
 
 LOGGER = logging.getLogger(__name__)
@@ -25,25 +24,9 @@ SHUTDOWN_SECONDS = 30
 
 
 def _lock_collector(database_path: str) -> int | None:
-    if not sys.platform.startswith("linux"):
-        return None
-    import fcntl
-
-    database = str(Path(database_path).resolve()).encode("utf-8")
-    digest = hashlib.sha256(database).hexdigest()[:20]
-    path = Path(tempfile.gettempdir()) / f"workgraph-{os.getuid()}-{digest}.lock"
-    descriptor = os.open(
-        path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600
+    return acquire_service_lock(
+        "collector-supervisor", str(Path(database_path).resolve())
     )
-    try:
-        info = os.fstat(descriptor)
-        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode):
-            raise RuntimeError("collector lock file is not owned by the current user")
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BaseException:
-        os.close(descriptor)
-        raise
-    return descriptor
 
 
 class CollectorSupervisor:
@@ -68,6 +51,9 @@ class CollectorSupervisor:
         heartbeat_timeout = max(120.0, settings.poll_interval_seconds * 3 + 30)
         try:
             lock_descriptor = _lock_collector(settings.database_path)
+        except BlockingIOError:
+            LOGGER.info("Collector supervisor is already running; reusing it")
+            return ALREADY_RUNNING
         except (OSError, RuntimeError) as error:
             LOGGER.error("Cannot start collector supervisor: %s", error)
             return 1
@@ -128,6 +114,9 @@ class CollectorSupervisor:
                     else:
                         self._collector.wait()
                         self._collector = None
+                    if exit_code == ALREADY_RUNNING:
+                        LOGGER.info("Collector is already running; reusing it")
+                        return ALREADY_RUNNING
                     if self._stopping:
                         break
                     if reason == "session changed":

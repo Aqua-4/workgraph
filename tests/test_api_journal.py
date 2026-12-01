@@ -93,6 +93,33 @@ class JournalApiTests(unittest.TestCase):
         self.assertEqual(entry["title"], "Updated title")
         self.assertEqual(entry["metadata"]["tags"], ["Learning"])
 
+    def test_update_date_only_journal_entry(self) -> None:
+        response = self.client.post(
+            "/api/journal",
+            json={"title": "Date-only entry"},
+        )
+        self.assertEqual(response.status_code, 200)
+        journal_id = response.json()["id"]
+
+        response = self.client.put(
+            f"/api/journal/{journal_id}",
+            json={
+                "title": "Date-only entry",
+                "metadata": {"entry_date": "2026-07-09", "tags": ["Learning"]},
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+
+        entry = self.client.get(f"/api/journal/{journal_id}").json()["entry"]
+        self.assertEqual(entry["metadata"]["entry_date"], "2026-07-09")
+        self.assertEqual(entry["metadata"]["tags"], ["Learning"])
+        self.assertIsNone(entry["start_time"])
+        self.assertIsNone(entry["end_time"])
+
+        page = self.client.get("/journal")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Jul 9, 2026", page.text)
+
     def test_list_available_journal_tags(self) -> None:
         response = self.client.get("/api/journal/tags")
         self.assertEqual(response.status_code, 200)
