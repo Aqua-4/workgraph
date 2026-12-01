@@ -41,6 +41,104 @@ class GoalDrift:
     match_reason: str | None = None
 
 
+def summarize_wellbeing_events(
+    db_path: str | Path, user_id: str, days: int, now: datetime | None = None
+) -> dict:
+    reference = now or datetime.now(UTC)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=UTC)
+    end_date = reference.astimezone(UTC).date()
+    start_date = end_date - timedelta(days=days - 1)
+    actions = {
+        action: 0
+        for action in (
+            "water_complete",
+            "water_snooze",
+            "workout_complete",
+            "workout_snooze",
+            "workout_skip",
+            "idle_working",
+            "idle_snooze",
+            "idle_break",
+        )
+    }
+    daily: dict[str, dict[str, int]] = {}
+    exercises: dict[tuple[str, str], dict] = {}
+    exercise_counts: dict[str, int] = {}
+    workout_days: set[str] = set()
+    with sqlite3.connect(db_path) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(
+            """SELECT created_at, action, exercise_name, metadata
+               FROM wellbeing_events
+               WHERE user_id = ? AND deleted_at IS NULL
+               ORDER BY created_at""",
+            (user_id,),
+        )
+        for row in rows:
+            try:
+                timestamp = datetime.fromisoformat(
+                    row["created_at"].replace("Z", "+00:00")
+                )
+                if timestamp.tzinfo is None:
+                    timestamp = timestamp.replace(tzinfo=UTC)
+                event_date = timestamp.astimezone(UTC).date()
+            except (TypeError, ValueError):
+                continue
+            in_period = start_date <= event_date <= end_date
+            action = row["action"]
+            if in_period and action in actions:
+                actions[action] += 1
+                day = daily.setdefault(event_date.isoformat(), {})
+                day[action] = day.get(action, 0) + 1
+                if action == "workout_complete":
+                    workout_days.add(event_date.isoformat())
+            if action != "workout_complete" or not row["exercise_name"]:
+                continue
+            if in_period:
+                name = row["exercise_name"]
+                exercise_counts[name] = exercise_counts.get(name, 0) + 1
+            try:
+                metadata = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(metadata, dict):
+                continue
+            for unit in ("reps", "duration_seconds"):
+                value = metadata.get(unit)
+                if type(value) is not int or value <= 0:
+                    continue
+                entry = exercises.setdefault(
+                    (row["exercise_name"], unit),
+                    {
+                        "name": row["exercise_name"],
+                        "unit": unit,
+                        "count": 0,
+                        "total": 0,
+                        "best": 0,
+                    },
+                )
+                if event_date <= end_date:
+                    entry["best"] = max(entry["best"], value)
+                if in_period:
+                    entry["count"] += 1
+                    entry["total"] += value
+    return {
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "actions": actions,
+        "daily": daily,
+        "workout_days": len(workout_days),
+        "exercise_counts": sorted(
+            exercise_counts.items(), key=lambda item: item[0].lower()
+        ),
+        "exercises": sorted(
+            (entry for entry in exercises.values() if entry["best"]),
+            key=lambda entry: (entry["name"].lower(), entry["unit"]),
+        ),
+    }
+
+
 def default_goals_path() -> Path:
     config_dir = Path(__file__).parent.parent / "config"
     custom_path = config_dir / "my-goals.yaml"

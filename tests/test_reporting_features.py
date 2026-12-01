@@ -16,11 +16,133 @@ from services.reporting import (
     generate_monthly_report_markdown,
     generate_sync_report_markdown,
     generate_weekly_report_markdown,
+    summarize_wellbeing_events,
 )
 from workgraph.models import ActivitySession
 
 
 class ReportingFeaturesTests(unittest.TestCase):
+    def test_wellbeing_summary_uses_utc_dates_and_records_each_action(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "activity.db"
+            with ActivityRepository(db_path, user_id="user-a", device_id="device-a"):
+                pass
+            actions = (
+                "water_complete",
+                "water_snooze",
+                "workout_complete",
+                "workout_snooze",
+                "workout_skip",
+                "idle_working",
+                "idle_snooze",
+                "idle_break",
+            )
+            with sqlite3.connect(db_path) as connection:
+                connection.executemany(
+                    "INSERT INTO wellbeing_events "
+                    "(created_at, reminder_type, action, user_id, metadata) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (
+                            "2026-07-04T20:00:00-05:00",
+                            action.split("_")[0],
+                            action,
+                            "user-a",
+                            "invalid json",
+                        )
+                        for action in actions
+                    ],
+                )
+                connection.execute(
+                    "INSERT INTO wellbeing_events "
+                    "(created_at, reminder_type, action, user_id) VALUES (?, ?, ?, ?)",
+                    ("2026-07-04T23:59:59+00:00", "water", "water_complete", "user-a"),
+                )
+            result = summarize_wellbeing_events(
+                db_path, "user-a", 7, datetime(2026, 7, 11, tzinfo=UTC)
+            )
+            self.assertEqual(result["actions"], dict.fromkeys(actions, 1))
+            self.assertEqual(list(result["daily"]), ["2026-07-05"])
+
+    def test_wellbeing_summary_scopes_and_aggregates_recorded_events(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "activity.db"
+            with ActivityRepository(
+                db_path, user_id="user-a", device_id="device-a"
+            ) as repository:
+                for created, action, exercise, metadata in (
+                    (
+                        datetime(2026, 7, 1, tzinfo=UTC),
+                        "workout_complete",
+                        "Plank",
+                        {"duration_seconds": 90},
+                    ),
+                    (
+                        datetime(2026, 7, 5, tzinfo=UTC),
+                        "workout_complete",
+                        "Plank",
+                        {"duration_seconds": 60},
+                    ),
+                    (
+                        datetime(2026, 7, 6, tzinfo=UTC),
+                        "workout_complete",
+                        "Push-ups",
+                        {"reps": 12},
+                    ),
+                    (datetime(2026, 7, 7, tzinfo=UTC), "water_complete", None, None),
+                    (
+                        datetime(2026, 7, 8, tzinfo=UTC),
+                        "workout_complete",
+                        "Bad",
+                        {"reps": True},
+                    ),
+                ):
+                    repository.save_wellbeing_event(
+                        created_at=created,
+                        reminder_type=action.split("_")[0],
+                        action=action,
+                        exercise_name=exercise,
+                        metadata=metadata,
+                    )
+            with sqlite3.connect(db_path) as connection:
+                connection.execute(
+                    "UPDATE wellbeing_events SET deleted_at = ? WHERE action = ?",
+                    ("2026-07-09", "water_complete"),
+                )
+                connection.execute(
+                    "INSERT INTO wellbeing_events "
+                    "(created_at, reminder_type, action, user_id) VALUES (?, ?, ?, ?)",
+                    ("2026-07-09T00:00:00+00:00", "water", "water_complete", "user-b"),
+                )
+            result = summarize_wellbeing_events(
+                db_path, "user-a", 7, datetime(2026, 7, 10, tzinfo=UTC)
+            )
+            self.assertEqual(result["actions"]["workout_complete"], 3)
+            self.assertEqual(result["actions"]["water_complete"], 0)
+            self.assertEqual(result["workout_days"], 3)
+            self.assertEqual(
+                result["exercise_counts"], [("Bad", 1), ("Plank", 1), ("Push-ups", 1)]
+            )
+            self.assertEqual(
+                result["exercises"],
+                [
+                    {
+                        "name": "Plank",
+                        "unit": "duration_seconds",
+                        "count": 1,
+                        "total": 60,
+                        "best": 90,
+                    },
+                    {
+                        "name": "Push-ups",
+                        "unit": "reps",
+                        "count": 1,
+                        "total": 12,
+                        "best": 12,
+                    },
+                ],
+            )
+
     def test_default_goals_path_prefers_my_goals(self) -> None:
         config_dir = Path(__file__).resolve().parent.parent / "config"
         custom = config_dir / "my-goals.yaml"

@@ -95,6 +95,14 @@ Journal behavior:
 
 - Journal UI and journal-related APIs are disabled in sync-server mode.
 
+## Well-being Activity
+
+The Well-being tab is available in standalone and sync-client modes. It reads the local database for the current user across devices, excluding deleted records. The 7-, 30-, and 90-day selections include today and use UTC dates. Reminder activity shows recorded water, workout, and idle responses, not reminders shown or completion rates. An idle-break response is not a measured break.
+
+Exercise totals and session counts cover the selected period; personal bests cover recorded history through today. Repetitions and seconds are reported separately and are self-reported. Energy and stress show valid journal ratings from the selected period. If no records are available, the tab shows an empty state rather than treating missing data as proof that no activity occurred.
+
+The work-pattern and rating comparisons use the existing fixed 7-day versus 21-day complete UTC windows described below, independently of the selected period. Activity data can omit offline work. These are descriptive patterns, not medical assessments.
+
 ## Workload and Wellbeing Trends
 
 In standalone and sync-client modes, the dashboard handler calls `get_burnout_trends(db_path)` in `api/app.py` and renders its results in `api/templates/dashboard.html`. It reads the local `activity_sessions` and `daily_reflections` tables, including in sync-client mode; it does not use server-side or sync analytics. Sync-server mode uses a separate template and does not show this section.
