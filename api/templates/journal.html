@@ -305,7 +305,7 @@
                 {% for e in entries %}
                 <tr>
                     <td class="time-small">
-                        {{ (e.start_time or e.created_at)|human_datetime }}
+                        {{ (e.start_time or (e.metadata or {}).get("entry_date") or e.created_at)|human_datetime }}
                         {% if e.end_time %}
                         <br><span class="text-body-secondary">to {{ e.end_time|human_datetime }}</span>
                         {% endif %}
@@ -697,6 +697,7 @@
                 title,
                 notes: document.getElementById("journal-notes").value,
                 metadata: {
+                    entry_date: dateInput.value,
                     tags: getSelectedTags(),
                     labels: document.getElementById("journal-labels").value
                         .split(",")
@@ -898,7 +899,7 @@
                 journalSubmitButton.textContent = "Update Journal Entry";
                 journalCancelButton.style.display = "inline-block";
 
-                dateInput.value = startParts.date || dateValue;
+                dateInput.value = metadata.entry_date || startParts.date || splitIsoForInputs(entry.created_at).date || dateValue;
                 document.getElementById("journal-start").value = startParts.time;
                 document.getElementById("journal-end").value = endParts.time;
                 document.getElementById("journal-title").value = entry.title || "";

@@ -574,6 +574,19 @@ The collector runs in self-healing mode (auto-restarts on crashes), while the da
 
 Unified mode also auto-starts the sync daemon when `sync_base_url` and `sync_token` are present in the resolved config (prefers `config/my-settings.yaml` when using default config path).
 
+Service startup is singleton: collector and sync daemon instances are limited to
+one each per resolved database path, and dashboards to one per port. If cron
+already started `run.sh`, running `run-dashboard.sh` starts the missing services
+and leaves the existing collector under cron's supervision. Duplicate launches
+are reported as already running, not repeatedly restarted. Ctrl+C stops only the
+services owned by that unified launcher, not externally managed instances.
+Time announcements, startup speech, and break, water, and workout reminders run
+inside the collector and share its singleton protection for the same database.
+On macOS, locks use `/tmp` so cron and terminal launches share them even when
+their `TMPDIR` values differ.
+Locks are released automatically when a process exits, including after a crash.
+Restart processes that were running before this change once to enable locking.
+
 Dashboard mode is enforced from settings (not selectable in UI), so each device role is explicit and stable.
 
 Set `dashboard_mode` in your settings file (`config/my-settings.yaml` recommended):
@@ -666,9 +679,11 @@ uv sync --extra windows
 
 Linux support is included through common X11 tools. Active-window tracking uses `xprop` or `xdotool` when available, and idle detection uses `xprintidle` when available.
 
+macOS support needs no extra packages. The frontmost app and idle time work out of the box. Window titles use System Events, so grant Accessibility (and Automation for System Events) to the terminal or app that runs WorkGraph under System Settings > Privacy & Security; without it, titles are simply unavailable. Browser History on macOS may additionally need Full Disk Access.
+
 Browser domain tracking is best-effort and privacy-preserving. WorkGraph first checks the active browser window title for a visible URL/domain. If the title does not contain one, it copies the browser History SQLite database, reads recent URL metadata, extracts only the domain, and stores only that domain in `activity.db`.
 
-Supported v1 browser history paths include Brave, Chrome/Chromium, Edge, and Firefox on Windows and Linux. Brave usually does not expose the URL in the window title, so the History fallback is the expected path for Brave domain detection.
+Supported v1 browser history paths include Brave, Chrome/Chromium, Edge, and Firefox on Windows, Linux and macOS. Brave usually does not expose the URL in the window title, so the History fallback is the expected path for Brave domain detection.
 
 ### Running as a Background Service
 
@@ -726,14 +741,21 @@ crontab -e
 Run at boot (continuous collector):
 
 ```cron
-@reboot /bin/bash -lc 'sleep 45; export DISPLAY=:0; export XAUTHORITY=/run/user/1000/.Xauthority; export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; export XDG_RUNTIME_DIR=/run/user/1000; /absolute/path/to/workgraph/run.sh >> /absolute/path/to/workgraph/logs/cron.log 2>&1'
+@reboot /bin/bash -lc '/absolute/path/to/workgraph/run.sh >> /absolute/path/to/workgraph/logs/cron.log 2>&1'
 ```
 
-Why this is needed on Linux:
+The supervisor waits for a supported graphical login and recovers its session
+environment. It retries temporary tracking failures and restarts the collector
+after a crash, a prolonged stall, or a desktop session change. It waits rather
+than guessing if multiple graphical sessions are present. KDE Wayland and X11 are
+supported; other Wayland desktops require a supported tracker. On systems without
+logind, start from a valid desktop environment instead of a boot-time cron job.
 
-- `@reboot` jobs usually start before the desktop session is fully ready.
-- Without `DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`, and `XDG_RUNTIME_DIR`, focused-window capture can fail and sessions may appear as stale or `Unknown`.
-- Replace `1000` with your user id if different (`id -u`).
+Planned restarts flush the current activity session before starting another.
+A crash or forced termination can still lose the in-progress session. Check
+`logs/workgraph.log` and `logs/cron.log` for waiting or recovery messages. Do not
+run both cron and desktop autostart for the same database; supervised collectors
+use a per-database lock to prevent duplicate collection.
 
 Run a one-shot snapshot every hour:
 

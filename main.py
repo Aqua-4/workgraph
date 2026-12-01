@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import shutil
 import sqlite3
 import zipfile
@@ -27,6 +28,7 @@ from services.reporting import (
     goal_drift_markdown,
     write_weekly_report,
 )
+from services.service_lock import service_lock
 from services.sync_daemon import SyncDaemon, SyncDaemonSettings
 from services.sync_worker import HttpSyncClient, SyncWorker, SyncWorkerSettings
 from services.wellbeing import WellbeingSettings
@@ -37,6 +39,7 @@ DEFAULT_SETTINGS_PATH = Path("config/settings.yaml")
 PERSONAL_SETTINGS_PATH = Path("config/my-settings.yaml")
 DEFAULT_IDENTITY_PATH = Path("config/identity.json")
 PERSONAL_IDENTITY_PATH = Path("config/my-identity.json")
+LOGGER = logging.getLogger(__name__)
 
 
 def _default_config_path_str() -> str:
@@ -529,19 +532,22 @@ def main() -> None:
     elif args.retag_existing:
         retag_existing_sessions(args.config, safe=args.safe)
     elif args.web:
+        settings = load_settings(args.config)
+        configure_logging(settings.log_path, settings.log_level)
         start_web_dashboard(args.port)
     else:
         settings = load_settings(args.config)
-        configure_logging(settings.log_path)
+        configure_logging(settings.log_path, settings.log_level)
 
-        service = CollectorService(settings)
-        if args.once:
-            service.collect_once()
-            service.flush()
-            service.repository.close()
-            service.wellbeing_delivery.close()
-        else:
-            service.run_forever()
+        with service_lock("collector", str(Path(settings.database_path).resolve())):
+            service = CollectorService(settings)
+            if args.once:
+                service.collect_once()
+                service.flush()
+                service.repository.close()
+                service.wellbeing_delivery.close()
+            else:
+                service.run_forever()
 
 
 def run_export_command(args: argparse.Namespace) -> None:
@@ -608,18 +614,25 @@ def run_monthly_report_command(args: argparse.Namespace) -> None:
 
 def run_sync_report_command(args: argparse.Namespace) -> None:
     settings = load_settings(args.config)
+    from api.app import get_sync_health
 
     if args.output:
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(
-            generate_sync_report_markdown(db_path=settings.database_path),
+            generate_sync_report_markdown(
+                db_path=settings.database_path,
+                health_provider=get_sync_health,
+            ),
             encoding="utf-8",
         )
         print(f"Sync report generated: {output_path}")
         return
 
-    report = generate_sync_report_markdown(db_path=settings.database_path)
+    report = generate_sync_report_markdown(
+        db_path=settings.database_path,
+        health_provider=get_sync_health,
+    )
     print(report)
 
 
@@ -1394,9 +1407,12 @@ def run_sync_daemon_command(args: argparse.Namespace) -> None:
     )
 
     print("Starting sync daemon. Press Ctrl+C to stop.")
-    with ActivityRepository(
-        settings.database_path, identity_path=settings.identity_path
-    ) as repository:
+    with (
+        service_lock("sync-daemon", str(Path(settings.database_path).resolve())),
+        ActivityRepository(
+            settings.database_path, identity_path=settings.identity_path
+        ) as repository,
+    ):
         worker = SyncWorker(repository, client, worker_settings)
         daemon = SyncDaemon(worker, daemon_settings)
         daemon.run_forever()
@@ -1962,7 +1978,7 @@ def retag_existing_sessions(config_path: str, *, safe: bool = False) -> None:
     When safe=True, only sessions with an empty tag are eligible for updates.
     """
     settings = load_settings(config_path)
-    configure_logging(settings.log_path)
+    configure_logging(settings.log_path, settings.log_level)
 
     repository = ActivityRepository(settings.database_path)
     try:
@@ -2025,18 +2041,19 @@ def _parse_datetime(value: str) -> datetime:
 
 def start_web_dashboard(port: int = 8000) -> None:
     """Start the web dashboard server."""
-    try:
-        import uvicorn
+    with service_lock("dashboard", str(port)):
+        try:
+            import uvicorn
 
-        from api.app import app
-    except ImportError:
-        print("Error: FastAPI and Uvicorn required for web dashboard.")
-        print("Install with: uv sync")
-        return
+            from api.app import app
+        except ImportError:
+            print("Error: FastAPI and Uvicorn required for web dashboard.")
+            print("Install with: uv sync")
+            return
 
-    print(f"Starting WorkGraph Dashboard on http://127.0.0.1:{port}")
-    print("Press Ctrl+C to stop the server")
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+        LOGGER.info("Starting WorkGraph Dashboard on http://127.0.0.1:%s", port)
+        LOGGER.info("Press Ctrl+C to stop the server")
+        uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
 
 
 def load_settings(path: str) -> CollectorSettings:

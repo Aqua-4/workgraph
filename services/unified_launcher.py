@@ -7,6 +7,8 @@ import sys
 import time
 from pathlib import Path
 
+from services.logging_config import configure_logging
+from services.service_lock import ALREADY_RUNNING, service_lock
 from services.wellbeing_delivery import error_beep
 
 LOGGER = logging.getLogger(__name__)
@@ -14,16 +16,23 @@ LOGGER = logging.getLogger(__name__)
 
 def setup_logging() -> None:
     """Setup logging for the launcher."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format="[%(asctime)s] %(name)s: %(message)s",
-    )
+    configure_logging()
 
 
 def run_unified(
     collector_config: str = "config/settings.yaml",
     dashboard_port: int = 4000,
     enable_sync: bool = True,
+) -> None:
+    """Start at most one unified launcher for a dashboard port."""
+    with service_lock("unified-launcher", str(dashboard_port)):
+        _run_unified(collector_config, dashboard_port, enable_sync)
+
+
+def _run_unified(
+    collector_config: str,
+    dashboard_port: int,
+    enable_sync: bool,
 ) -> None:
     """Run collector (self-healing) and dashboard together."""
     setup_logging()
@@ -41,7 +50,7 @@ def run_unified(
     LOGGER.info("=" * 70)
 
     try:
-        collector_process = subprocess.Popen(
+        collector_process: subprocess.Popen[None] | None = subprocess.Popen(
             [
                 sys.executable,
                 "-m",
@@ -73,8 +82,8 @@ def run_unified(
             dashboard_process.terminate()
         raise
 
-    LOGGER.info(f"✓ Collector started (PID: {collector_process.pid})")
-    LOGGER.info(f"✓ Dashboard started (PID: {dashboard_process.pid})")
+    LOGGER.info(f"Collector launch requested (PID: {collector_process.pid})")
+    LOGGER.info(f"Dashboard launch requested (PID: {dashboard_process.pid})")
     if sync_process is not None:
         LOGGER.info(f"✓ Sync daemon started (PID: {sync_process.pid})")
     LOGGER.info("")
@@ -83,8 +92,21 @@ def run_unified(
         # Keep both processes running
         while True:
             # Check if either process has died
-            collector_poll = collector_process.poll()
-            dashboard_poll = dashboard_process.poll()
+            collector_poll = (
+                collector_process.poll() if collector_process is not None else None
+            )
+            dashboard_poll = (
+                dashboard_process.poll() if dashboard_process is not None else None
+            )
+
+            if collector_poll == ALREADY_RUNNING:
+                LOGGER.info("Collector is already running; managed externally")
+                collector_process = None
+                collector_poll = None
+            if dashboard_poll == ALREADY_RUNNING:
+                LOGGER.info("Dashboard is already running; managed externally")
+                dashboard_process = None
+                dashboard_poll = None
 
             if collector_poll is not None:
                 error_beep()
@@ -118,7 +140,10 @@ def run_unified(
 
             if sync_process is not None:
                 sync_poll = sync_process.poll()
-                if sync_poll is not None:
+                if sync_poll == ALREADY_RUNNING:
+                    LOGGER.info("Sync daemon is already running; managed externally")
+                    sync_process = None
+                elif sync_poll is not None:
                     error_beep()
                     LOGGER.warning(
                         "Sync daemon exited with code %s. Restarting in 2s.",
@@ -128,28 +153,42 @@ def run_unified(
                     sync_process = _start_sync_daemon(collector_config)
                     LOGGER.info("✓ Sync daemon restarted (PID: %s)", sync_process.pid)
 
+            if all(
+                process is None
+                for process in (collector_process, dashboard_process, sync_process)
+            ):
+                LOGGER.info("All requested services are already running")
+                return
             time.sleep(1)
 
     except KeyboardInterrupt:
         LOGGER.info("\nShutting down...")
-        collector_process.terminate()
-        dashboard_process.terminate()
+        if collector_process is not None:
+            collector_process.terminate()
+        if dashboard_process is not None:
+            dashboard_process.terminate()
         if sync_process is not None:
             sync_process.terminate()
 
         try:
-            collector_process.wait(timeout=5)
-            dashboard_process.wait(timeout=5)
+            if collector_process is not None:
+                collector_process.wait(timeout=40)
+            if dashboard_process is not None:
+                dashboard_process.wait(timeout=5)
             if sync_process is not None:
                 sync_process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             LOGGER.warning("Force killing processes...")
-            collector_process.kill()
-            dashboard_process.kill()
+            if collector_process is not None:
+                collector_process.kill()
+            if dashboard_process is not None:
+                dashboard_process.kill()
             if sync_process is not None:
                 sync_process.kill()
-            collector_process.wait()
-            dashboard_process.wait()
+            if collector_process is not None:
+                collector_process.wait()
+            if dashboard_process is not None:
+                dashboard_process.wait()
             if sync_process is not None:
                 sync_process.wait()
 
@@ -164,7 +203,7 @@ def _start_dashboard(port: int) -> subprocess.Popen[None]:
 
 def _start_sync_daemon(config_path: str) -> subprocess.Popen[None]:
     return subprocess.Popen(
-        [sys.executable, "-m", "main", "--config", config_path, "sync", "daemon"]
+        [sys.executable, "-m", "main", "sync", "daemon", "--config", config_path]
     )
 
 

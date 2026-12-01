@@ -1,6 +1,7 @@
 import json
+import sqlite3
 import subprocess
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from queue import Queue
 from unittest.mock import MagicMock, patch
@@ -19,7 +20,7 @@ from services.wellbeing_delivery import (
     send_control_command,
 )
 from services.wellbeing_ui import TkWellbeingUI
-from workgraph.models import ActiveWindow
+from workgraph.models import ActiveWindow, ActivitySession
 
 
 def test_breaks_snooze_and_unavailable_idle() -> None:
@@ -513,7 +514,7 @@ def test_collector_announces_only_after_successful_first_sample(
         else:
             collector.run_forever()
             speak.assert_called_once_with(
-                "WorkGraph activity tracking started.", error_on_failure=True
+                "WorkGraph collector started.", error_on_failure=True
             )
 
 
@@ -697,7 +698,7 @@ def test_startup_greeting_and_speech_only_once(tmp_path: Path) -> None:
             collector._announce_started()
             collector._announce_started()
         speak.assert_called_once_with(
-            "WorkGraph activity tracking started.", error_on_failure=True
+            "WorkGraph collector started.", error_on_failure=True
         )
         collector._wellbeing_ui.show_greeting.assert_called_once_with(
             14, collector._greeting_statuses
@@ -775,6 +776,100 @@ def test_overnight_announcement_hours() -> None:
     assert not service._within_hours(datetime(2026, 11, 16, 12).time())
 
 
+def test_collector_tracks_metadata_across_active_app_switches(
+    tmp_path: Path,
+) -> None:
+    settings = CollectorSettings(
+        database_path=str(tmp_path / "activity.db"),
+        identity_path=str(tmp_path / "identity.json"),
+        log_path=str(tmp_path / "workgraph.log"),
+        dashboard_mode="sync-server",
+    )
+    collector = CollectorService(settings)
+    start = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
+    active_windows = [
+        ActiveWindow("code", "code", "src/main.py", 101, "linux"),
+        ActiveWindow("code", "code", "src/main.py", 101, "linux"),
+        ActiveWindow("firefox", "firefox", "python docs", 202, "linux"),
+        ActiveWindow("firefox", "firefox", "python docs", 202, "linux"),
+        ActiveWindow("konsole", "konsole", "workgraph shell", 303, "linux"),
+        ActiveWindow("konsole", "konsole", "workgraph shell", 303, "linux"),
+    ]
+    timestamps = [start + timedelta(seconds=30 * index) for index in range(6)]
+    git_activities = {
+        "code": GitActivity("workgraph", "feature/test", "abc1234", []),
+        "firefox": GitActivity(None, None, None, []),
+        "konsole": GitActivity("ops-scripts", "main", "def5678", []),
+    }
+    git_calls: list[dict[str, object]] = []
+
+    def get_git_activity(**kwargs: object) -> GitActivity:
+        git_calls.append(kwargs)
+        return git_activities[str(kwargs["app_name"])]
+
+    collector.idle_tracker.get_idle_state = MagicMock(
+        side_effect=[
+            IdleState(False, 0),
+            IdleState(False, 0),
+            IdleState(False, 0),
+            IdleState(False, 0),
+            IdleState(True, 321),
+            IdleState(True, 321),
+        ]
+    )
+    collector.git_tracker.get_activity = get_git_activity
+    collector.browser_tracker.get_domain = lambda window: (
+        "docs.python.org" if window.app_name == "firefox" else None
+    )
+    collector.activity_tagger.tag_session = lambda session: f"tag:{session.app_name}"
+
+    try:
+        with (
+            patch("services.collector_service.utc_now", side_effect=timestamps),
+            patch.object(
+                collector.window_tracker,
+                "get_active_window",
+                side_effect=active_windows,
+            ),
+        ):
+            for _ in timestamps:
+                collector.collect_once()
+            collector.flush()
+        rows = collector.repository.all_sessions()
+    finally:
+        collector.repository.close()
+        collector.wellbeing_delivery.close()
+
+    assert len(rows) == 3
+    expected_fields = {
+        "app_name": ["code", "firefox", "konsole"],
+        "process_name": ["code", "firefox", "konsole"],
+        "window_title": ["src/main.py", "python docs", "workgraph shell"],
+        "browser_domain": [None, "docs.python.org", None],
+        "is_idle": [0, 0, 1],
+        "idle_seconds": [0, 0, 321],
+        "platform": ["linux", "linux", "linux"],
+        "git_repo": ["workgraph", None, "ops-scripts"],
+        "git_branch": ["feature/test", None, "main"],
+        "context_switches": [0, 0, 0],
+        "tag": ["tag:code", "tag:firefox", "tag:konsole"],
+        "duration_sec": [30, 30, 30],
+    }
+    for field, expected in expected_fields.items():
+        assert [row[field] for row in rows] == expected
+
+    assert [datetime.fromisoformat(row["start_time"]) for row in rows] == timestamps[
+        ::2
+    ]
+    assert [datetime.fromisoformat(row["end_time"]) for row in rows] == timestamps[1::2]
+    assert all(
+        row[field]
+        for row in rows
+        for field in ("uuid", "user_id", "device_id", "created_at", "updated_at")
+    )
+    assert [call["pid"] for call in git_calls] == [101, 101, 202, 202, 303, 303]
+
+
 def test_collector_wires_samples_and_controls(tmp_path: Path) -> None:
     settings = CollectorSettings(
         database_path=str(tmp_path / "activity.db"),
@@ -803,6 +898,219 @@ def test_collector_wires_samples_and_controls(tmp_path: Path) -> None:
     assert collector.wellbeing.work_seconds == 0
     collector.repository.close()
     collector.wellbeing_delivery.close()
+
+
+def test_collector_splits_session_when_native_idle_becomes_unavailable(
+    tmp_path: Path,
+) -> None:
+    provider = MagicMock()
+    provider.requires_idle_for_collection = True
+    provider.get_active_window.return_value = ActiveWindow(
+        "code", "code", "work", 42, "linux"
+    )
+    provider.get_idle_seconds.side_effect = [0, None, 0]
+    with patch(
+        "services.collector_service.create_platform_provider", return_value=provider
+    ):
+        collector = CollectorService(
+            CollectorSettings(
+                database_path=str(tmp_path / "activity.db"),
+                identity_path=str(tmp_path / "identity.json"),
+            )
+        )
+    collector._platform_provider_started = True
+    collector.git_tracker.get_activity = lambda **kwargs: GitActivity(
+        None, None, None, []
+    )
+    collector.browser_tracker.get_domain = lambda window: None
+    try:
+        collector.collect_once()
+        assert collector.session_builder.current is not None
+        collector.collect_once()
+        assert collector.session_builder.current is None
+        assert len(collector.repository.recent_sessions()) == 1
+        collector.collect_once()
+        assert collector.session_builder.current is not None
+    finally:
+        collector.repository.close()
+        collector.wellbeing_delivery.close()
+
+
+def test_collector_starts_and_closes_native_provider(tmp_path: Path) -> None:
+    provider = MagicMock()
+    with patch(
+        "services.collector_service.create_platform_provider", return_value=provider
+    ):
+        collector = CollectorService(
+            CollectorSettings(
+                database_path=str(tmp_path / "activity.db"),
+                identity_path=str(tmp_path / "identity.json"),
+            )
+        )
+    with (
+        patch.object(collector, "_run_tk_loop", side_effect=collector.stop),
+        patch("services.collector_service.signal.signal"),
+    ):
+        collector.run_forever()
+
+    provider.start.assert_called_once()
+    provider.close.assert_called_once()
+
+
+def test_collector_flushes_session_even_if_provider_close_fails(tmp_path: Path) -> None:
+    provider = MagicMock()
+    provider.get_active_window.return_value = ActiveWindow(
+        "code", "code", "work", 42, "linux"
+    )
+    provider.get_idle_seconds.return_value = 0
+    provider.close.side_effect = RuntimeError("provider close failed")
+    database = tmp_path / "activity.db"
+    with patch(
+        "services.collector_service.create_platform_provider", return_value=provider
+    ):
+        collector = CollectorService(
+            CollectorSettings(
+                database_path=str(database),
+                identity_path=str(tmp_path / "identity.json"),
+            )
+        )
+    collector.git_tracker.get_activity = lambda **kwargs: GitActivity(
+        None, None, None, []
+    )
+    collector.browser_tracker.get_domain = lambda window: None
+    collector.collect_once()
+    with (
+        patch.object(collector, "_run_tk_loop"),
+        patch("services.collector_service.signal.signal"),
+        pytest.raises(RuntimeError, match="provider close failed"),
+    ):
+        collector.run_forever()
+    with sqlite3.connect(database) as connection:
+        assert (
+            connection.execute("SELECT count(*) FROM activity_sessions").fetchone()[0]
+            == 1
+        )
+
+
+def test_tracking_status_reports_connecting_and_recovery(
+    tmp_path: Path, caplog
+) -> None:
+    collector = CollectorService(
+        CollectorSettings(
+            database_path=str(tmp_path / "activity.db"),
+            identity_path=str(tmp_path / "identity.json"),
+        )
+    )
+    collector._tracking_started_at = 100
+    try:
+        with patch("services.collector_service.time.monotonic", side_effect=[110, 140]):
+            collector._set_tracking_status("Window detection", False)
+            assert collector._service_status["Window detection"] == "Connecting"
+            collector._set_tracking_status("Window detection", False)
+            assert collector._service_status["Window detection"] == "Unavailable"
+        collector._set_tracking_status("Window detection", True)
+        assert collector._service_status["Window detection"] == "Running"
+    finally:
+        collector.repository.close()
+        collector.wellbeing_delivery.close()
+
+
+def test_collector_isolates_optional_tracker_failures_and_recovers(
+    tmp_path: Path,
+) -> None:
+    settings = CollectorSettings(
+        database_path=str(tmp_path / "activity.db"),
+        identity_path=str(tmp_path / "identity.json"),
+        log_path=str(tmp_path / "workgraph.log"),
+    )
+    collector = CollectorService(settings)
+    samples = []
+    collector.window_tracker.get_active_window = lambda: ActiveWindow(
+        "code", "code", "work", None, "linux"
+    )
+    collector.idle_tracker.get_idle_state = lambda: IdleState(False, 0)
+    collector.git_tracker.get_activity = lambda **kwargs: (_ for _ in ()).throw(
+        RuntimeError("git unavailable")
+    )
+    collector.browser_tracker.get_domain = lambda window: (_ for _ in ()).throw(
+        RuntimeError("browser history unavailable")
+    )
+    collector.session_builder.ingest = lambda sample: samples.append(sample)
+    try:
+        collector.collect_once()
+        assert samples[0].git_repo is None
+        assert samples[0].browser_domain is None
+        assert collector._service_status["Git tracking"] == "Unavailable"
+        assert collector._service_status["Browser tracking"] == "Unavailable"
+
+        collector.git_tracker.get_activity = lambda **kwargs: GitActivity(
+            "workgraph", "main", "abc1234", []
+        )
+        collector.browser_tracker.get_domain = lambda window: "example.com"
+        collector.collect_once()
+        assert samples[1].git_repo == "workgraph"
+        assert samples[1].browser_domain == "example.com"
+        assert collector._service_status["Git tracking"] == "Enabled"
+        assert collector._service_status["Browser tracking"] == "Enabled"
+    finally:
+        collector.repository.close()
+        collector.wellbeing_delivery.close()
+
+
+def test_collector_skips_window_failure_and_propagates_save_failure(
+    tmp_path: Path,
+) -> None:
+    settings = CollectorSettings(
+        database_path=str(tmp_path / "activity.db"),
+        identity_path=str(tmp_path / "identity.json"),
+        log_path=str(tmp_path / "workgraph.log"),
+    )
+    collector = CollectorService(settings)
+    ingested = []
+
+    def fail_window_detection() -> ActiveWindow:
+        raise RuntimeError("window source unavailable")
+
+    collector.window_tracker.get_active_window = fail_window_detection
+    collector.session_builder.ingest = lambda sample: ingested.append(sample)
+    try:
+        collector.collect_once()
+        assert ingested == []
+        assert collector._service_status["Window detection"] == "Unavailable"
+
+        collector.window_tracker.get_active_window = lambda: ActiveWindow(
+            "code", "code", "work", None, "linux"
+        )
+        collector.idle_tracker.get_idle_state = lambda: IdleState(False, 0)
+        collector.git_tracker.get_activity = lambda **kwargs: GitActivity(
+            None, None, None, []
+        )
+        collector.browser_tracker.get_domain = lambda window: None
+        completed = ActivitySession(
+            start_time=datetime.now(),
+            end_time=datetime.now(),
+            duration_sec=1,
+            app_name="code",
+            process_name="code",
+            window_title="work",
+            browser_domain=None,
+            is_idle=False,
+            idle_seconds=0,
+            platform="linux",
+            git_repo=None,
+            git_branch=None,
+            context_switches=0,
+            tag=None,
+        )
+        collector.session_builder.ingest = lambda sample: completed
+        collector.repository.save_session = MagicMock(
+            side_effect=RuntimeError("database unavailable")
+        )
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            collector.collect_once()
+    finally:
+        collector.repository.close()
+        collector.wellbeing_delivery.close()
 
 
 def test_collector_announcements_survive_idle_and_break_failures(
