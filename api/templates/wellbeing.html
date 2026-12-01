@@ -5,6 +5,19 @@
 {% block extra_styles %}
 <style>
     .wellbeing-comparison { min-width: 720px; }
+    .rating-chart { display: grid; gap: 14px; margin: 16px 0 24px; }
+    .rating-chart__date { font-weight: 600; }
+    .rating-chart__row {
+        display: grid;
+        grid-template-columns: 4rem minmax(0, 1fr) 3rem;
+        gap: 10px;
+        align-items: center;
+        margin-top: 5px;
+        font-size: 0.9rem;
+    }
+    .rating-chart__track { height: 9px; background: var(--bs-secondary-bg); border-radius: 4px; overflow: hidden; }
+    .rating-chart__bar { height: 100%; background: #49b9a3; }
+    .rating-chart__bar--stress { background: #e7a65a; }
 </style>
 {% endblock %}
 
@@ -82,6 +95,27 @@
     </div>
     <h3>Energy and Stress</h3>
     {% if reflections %}
+    {% if reflections|length >= 2 %}
+    <p class="text-body-secondary">Recorded ratings by UTC date. Missing dates and ratings are not shown.</p>
+    <div class="rating-chart" aria-label="Recorded energy and stress ratings">
+        {% for reflection in reflections|reverse %}
+        <div>
+            <div class="rating-chart__date">{{ reflection.date }}</div>
+            {% for label, rating in [('Energy', reflection.energy), ('Stress', reflection.stress)] %}
+            {% if rating is not none %}
+            <div class="rating-chart__row">
+                <span>{{ label }}</span>
+                <div class="rating-chart__track" aria-hidden="true"><div class="rating-chart__bar{% if label == 'Stress' %} rating-chart__bar--stress{% endif %}" style="width: {{ rating * 10 }}%;"></div></div>
+                <span>{{ rating }}/10</span>
+            </div>
+            {% endif %}
+            {% endfor %}
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-body-secondary">More recorded days are needed to compare ratings over time.</p>
+    {% endif %}
     <div class="table-responsive">
         <table class="table table-sm"><thead><tr><th>Date</th><th>Energy / 10</th><th>Stress / 10</th></tr></thead>
             <tbody>{% for reflection in reflections %}<tr><td>{{ reflection.date }}</td><td>{{ reflection.energy if reflection.energy is not none else '-' }}</td><td>{{ reflection.stress if reflection.stress is not none else '-' }}</td></tr>{% endfor %}</tbody>

@@ -4,6 +4,25 @@
 
 {% block nav_goals %}active{% endblock %}
 
+{% block extra_styles %}
+<style>
+    .goal-comparisons { display: grid; gap: 20px; margin-bottom: 24px; }
+    .goal-comparison__name { font-weight: 600; overflow-wrap: anywhere; }
+    .goal-comparison__row {
+        display: grid;
+        grid-template-columns: 4rem minmax(0, 1fr) 5rem;
+        align-items: center;
+        gap: 10px;
+        margin-top: 6px;
+        font-size: 0.9rem;
+    }
+    .goal-comparison__track { height: 10px; background: var(--bs-secondary-bg); border-radius: 4px; overflow: hidden; }
+    .goal-comparison__bar { height: 100%; background: #49b9a3; }
+    .goal-comparison__bar--target { background: #97a2ad; }
+    .goal-comparison__value { text-align: right; }
+</style>
+{% endblock %}
+
 {% block content %}
 <div>
     <h2>Goal Allocation</h2>
@@ -29,30 +48,47 @@
 
     {% if goals %}
     <div class="card">
+        <h3>Planned and Actual</h3>
+        {% if use_hours %}<p class="text-body-secondary">Hour-based goals are scaled to their own target and actual hours.</p>{% endif %}
+        <div class="goal-comparisons">
+            {% for goal in goals %}
+            {% set goal_uses_hours = goal.target_hours is not none %}
+            {% set planned = goal.target_hours if goal_uses_hours else goal.planned_pct %}
+            {% set actual = goal.actual_hours if goal_uses_hours else goal.actual_pct %}
+            {% set scale = [planned, actual, 1 if goal_uses_hours else 100]|max %}
+            {% set unit = 'h' if goal_uses_hours else '%' %}
+            <div class="goal-comparison">
+                <div class="goal-comparison__name">{{ goal.goal }}</div>
+                <div class="goal-comparison__row">
+                    <span>Planned</span>
+                    <div class="goal-comparison__track" aria-hidden="true"><div class="goal-comparison__bar goal-comparison__bar--target" style="width: {{ planned / scale * 100 }}%;"></div></div>
+                    <span class="goal-comparison__value">{{ "%.1f"|format(planned) }}{{ unit }}</span>
+                </div>
+                <div class="goal-comparison__row">
+                    <span>Actual</span>
+                    <div class="goal-comparison__track" aria-hidden="true"><div class="goal-comparison__bar" style="width: {{ actual / scale * 100 }}%;"></div></div>
+                    <span class="goal-comparison__value">{{ "%.1f"|format(actual) }}{{ unit }}</span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
         <div class="table-responsive">
             <table class="table table-sm align-middle mb-0">
                 <thead>
                     <tr>
                         <th>Goal</th>
-                        {% if use_hours %}
-                        <th>Target Hours</th>
-                        <th>Actual Hours</th>
-                        <th>Progress</th>
-                        <th>Status</th>
-                        <th>Match</th>
-                        {% else %}
                         <th>Planned</th>
                         <th>Actual</th>
-                        <th>Delta</th>
+                        <th>Progress / Delta</th>
                         <th>Status</th>
-                        {% endif %}
+                        <th>Match</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for goal in goals %}
                     <tr>
                         <td>{{ goal.goal }}</td>
-                        {% if use_hours %}
+                        {% if goal.target_hours is not none %}
                         <td>{{ "%.1f"|format(goal.target_hours) }}h</td>
                         <td>{{ "%.1f"|format(goal.actual_hours) }}h</td>
                         <td>{{ "%.0f"|format(goal.progress_pct) }}%</td>
@@ -63,6 +99,7 @@
                         <td>{{ "%.1f"|format(goal.actual_pct) }}%</td>
                         <td>{{ "+" if goal.delta_pct_points > 0 else "" }}{{ "%.1f"|format(goal.delta_pct_points) }} pts</td>
                         <td>{% if goal.delta_pct_points <= -5 %}Under{% elif goal.delta_pct_points >= 5 %}Over{% else %}On track{% endif %}</td>
+                        <td>-</td>
                         {% endif %}
                     </tr>
                     {% endfor %}

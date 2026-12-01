@@ -6,68 +6,116 @@
 
 {% block extra_styles %}
 <style>
-    .pie-wrap {
-        display: flex;
-        gap: 14px;
-        align-items: flex-start;
-        flex-wrap: wrap;
-    }
-
-    .pie-canvas {
-        width: 170px;
-        height: 170px;
-        border-radius: 50%;
-        border: 1px solid var(--bs-border-color);
-        flex: 0 0 170px;
-    }
-
-    .pie-legend {
-        margin: 0;
-        padding: 0;
-        list-style: none;
+    .daily-chart {
         display: grid;
-        gap: 6px;
-        min-width: 240px;
-        flex: 1 1 240px;
+        gap: 10px;
+        margin: 18px 0;
     }
 
-    .pie-legend li {
+    .daily-chart__row {
+        display: grid;
+        grid-template-columns: 3.5rem minmax(0, 1fr) 4.5rem;
+        gap: 12px;
+        align-items: center;
+    }
+
+    .daily-chart__track {
+        height: 14px;
+        background: var(--bs-secondary-bg);
+        border-radius: 4px;
+        overflow: hidden;
+    }
+
+    .daily-chart__bar {
+        height: 100%;
+        background: #49b9a3;
+        border-radius: 4px;
+    }
+
+    .distribution-list {
+        display: grid;
+        gap: 12px;
+        list-style: none;
+        padding: 0;
+        margin: 16px 0 0;
+    }
+
+    .distribution-list__heading {
         display: flex;
         justify-content: space-between;
-        align-items: center;
-        gap: 10px;
-        font-size: 0.85rem;
-        color: var(--bs-secondary-color);
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 5px;
     }
 
-    .legend-name {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        min-width: 0;
+    .distribution-list__heading span:first-child {
+        overflow-wrap: anywhere;
     }
 
-    .legend-dot {
-        width: 10px;
-        height: 10px;
-        border-radius: 50%;
-        display: inline-block;
-        flex: 0 0 10px;
-    }
-
-    .legend-text {
-        white-space: nowrap;
+    .distribution-list__track {
+        height: 8px;
+        background: var(--bs-secondary-bg);
+        border-radius: 4px;
         overflow: hidden;
-        text-overflow: ellipsis;
-        max-width: 210px;
     }
+
+    .distribution-list__bar {
+        height: 100%;
+        background: #49b9a3;
+    }
+
+    .dashboard-settings {
+        margin: 0 0 20px;
+    }
+
+    .dashboard-settings > summary {
+        cursor: pointer;
+        color: var(--bs-secondary-color);
+        padding: 8px 0;
+    }
+
+    .comparison-row {
+        display: grid;
+        grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px;
+        margin-top: 8px;
+        font-size: 0.8rem;
+    }
+
+    .comparison-track {
+        height: 8px;
+        background: var(--bs-secondary-bg);
+        border-radius: 4px;
+        overflow: hidden;
+    }
+
+    .comparison-bar { height: 100%; background: #49b9a3; }
+    .comparison-bar--baseline { background: #97a2ad; }
 </style>
 {% endblock %}
+
+{% macro distribution(data, total_seconds) %}
+{% set max_seconds = data.values()|max if data else 0 %}
+<ul class="distribution-list">
+    {% for name, seconds in data|dictsort(by='value', reverse=true) if seconds and seconds > 0 %}
+    <li>
+        <div class="distribution-list__heading">
+            <span>{{ name or 'Unknown' }}</span>
+            <span>{{ "%.2f"|format(seconds / 3600) }}h{% if total_seconds %} · {{ "%.1f"|format(seconds / total_seconds * 100) }}% of active time{% endif %}</span>
+        </div>
+        <div class="distribution-list__track" aria-hidden="true"><div class="distribution-list__bar" style="width: {{ seconds / max_seconds * 100 }}%;"></div></div>
+    </li>
+    {% endfor %}
+</ul>
+{% endmacro %}
 
 {% block content %}
 <div>
     <h2>This Week Overview</h2>
 
+    <details class="dashboard-settings">
+    <summary>Device and sync details</summary>
     <div class="card" style="margin-bottom: 12px;">
         <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
             <span class="stat-label" style="margin: 0;">Configured Mode</span>
@@ -82,9 +130,9 @@
             Local-only dashboard and collection. No remote sync APIs are required.
         </div>
         {% else %}
-        <div class="stat-label" style="margin-bottom: 8px;">Sync Server Mode</div>
+        <div class="stat-label" style="margin-bottom: 8px;">Sync Client Mode</div>
         <div class="text-body-secondary" style="font-size: 0.95em;">
-            Server-hosted dashboard reads synced multi-device analytics and user-scoped rollups.
+            This dashboard reads local activity while the device syncs with the server.
         </div>
         {% endif %}
     </div>
@@ -206,6 +254,7 @@
         {% endif %}
     </div>
     {% endif %}
+    </details>
 
     {% if dashboard_mode == "sync-server" and sync_health %}
     <h2>Sync Health</h2>
@@ -271,23 +320,23 @@
         </div>
 
         <div class="col-12 col-sm-6 col-xl-4 stat-box">
-            <div class="stat-label">Categories Tagged</div>
+            <div class="stat-label">Activity Categories</div>
             <div class="stat-value">{{ stats.tag_stats|length }}</div>
             <div class="stat-label" style="font-size: 0.8em; margin-top: 10px;">
-                active projects
+                including untagged activity
             </div>
         </div>
 
         <div class="col-12 col-sm-6 col-xl-4 stat-box">
-            <div class="stat-label">Apps Used</div>
+            <div class="stat-label">Top Apps Shown</div>
             <div class="stat-value">{{ stats.app_stats|length }}</div>
             <div class="stat-label" style="font-size: 0.8em; margin-top: 10px;">
-                different applications
+                up to 10 applications
             </div>
         </div>
 
         <div class="col-12 col-sm-6 col-xl-4 stat-box">
-            <div class="stat-label">Goal Coverage</div>
+            <div class="stat-label">Tagged Time</div>
             <div class="stat-value">{{ "%.0f"|format(stats.tagged_ratio * 100) }}%</div>
             <div class="stat-label" style="font-size: 0.8em; margin-top: 10px;">
                 active time tagged
@@ -311,6 +360,49 @@
         </div>
     </div>
 
+    <h2>Daily Trend (Last 7 Days)</h2>
+    <div class="card">
+        {% if stats.daily_trend %}
+        <p class="text-body-secondary mb-0">Active hours on recorded days in the rolling seven-day window. Boundary days may be partial.</p>
+        {% set max_active_hours = stats.daily_trend|map(attribute='active_hours')|max %}
+        <div class="daily-chart" aria-label="Active hours by recorded day">
+            {% for row in stats.daily_trend|reverse %}
+            <div class="daily-chart__row">
+                <span title="{{ row.day }}">{{ row.day_label or row.day }}</span>
+                <div class="daily-chart__track" aria-hidden="true">
+                    <div class="daily-chart__bar" style="width: {{ (row.active_hours / max_active_hours * 100) if max_active_hours else 0 }}%;"></div>
+                </div>
+                <span>{{ "%.2f"|format(row.active_hours) }}h</span>
+            </div>
+            {% endfor %}
+        </div>
+        <div class="table-responsive">
+        <table>
+            <thead>
+                <tr>
+                    <th>Day</th>
+                    <th>Active Hours</th>
+                    <th>Meeting Hours (Proxy)</th>
+                    <th>Switches / Hour</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in stats.daily_trend %}
+                <tr>
+                    <td title="{{ row.day|human_datetime }}">{{ row.day_label or row.day|human_datetime }}</td>
+                    <td>{{ "%.2f"|format(row.active_hours) }}h</td>
+                    <td>{{ "%.2f"|format(row.meeting_hours) }}h</td>
+                    <td>{{ "%.2f"|format(row.switches_per_hour) }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        </div>
+        {% else %}
+        <p class="text-body-secondary" style="padding: 20px; text-align: center;">Not enough daily data yet.</p>
+        {% endif %}
+    </div>
+
     <h2>Focus Quality</h2>
     <div class="card">
         <div class="row g-3" style="margin-bottom: 0;">
@@ -318,7 +410,7 @@
                 <div class="stat-label">Deep Work Blocks</div>
                 <div class="stat-value">{{ stats.deep_work_blocks }}</div>
                 <div class="stat-label" style="font-size: 0.8em; margin-top: 10px;">
-                    sessions >= 30 minutes
+                    inferred active blocks >= 30 minutes
                 </div>
             </div>
             <div class="col-12 col-md-4 stat-box" style="box-shadow: none; border: 1px solid var(--bs-border-color);">
@@ -351,9 +443,12 @@
             <div class="col-12 col-md-6 col-xl-3 stat-box" style="box-shadow: none; border: 1px solid var(--bs-border-color);">
                 <div class="stat-label">{{ metric.label }}</div>
                 {% if metric.ready %}
+                {% set comparison_max = [metric.recent, metric.baseline, 0.01]|max %}
                 <div class="stat-value" style="font-size: 1.25em;">
                     {{ "%.1f"|format(metric.recent) }} {{ metric.unit }}
                 </div>
+                <div class="comparison-row"><span>Recent</span><div class="comparison-track" aria-hidden="true"><div class="comparison-bar" style="width: {{ metric.recent / comparison_max * 100 }}%;"></div></div><span>{{ "%.1f"|format(metric.recent) }}</span></div>
+                <div class="comparison-row"><span>Baseline</span><div class="comparison-track" aria-hidden="true"><div class="comparison-bar comparison-bar--baseline" style="width: {{ metric.baseline / comparison_max * 100 }}%;"></div></div><span>{{ "%.1f"|format(metric.baseline) }}</span></div>
                 <div class="stat-label" style="font-size: 0.8em; margin-top: 8px;">
                     Baseline {{ "%.1f"|format(metric.baseline) }} {{ metric.unit }}
                     ({{ "%+.1f"|format(metric.delta) }})
@@ -374,9 +469,12 @@
             <div class="col-12 col-md-6 stat-box" style="box-shadow: none; border: 1px solid var(--bs-border-color);">
                 <div class="stat-label">{{ metric.label }}</div>
                 {% if metric.ready %}
+                {% set comparison_max = [metric.recent, metric.baseline, 0.01]|max %}
                 <div class="stat-value" style="font-size: 1.25em;">
                     {{ "%.1f"|format(metric.recent) }} / 10
                 </div>
+                <div class="comparison-row"><span>Recent</span><div class="comparison-track" aria-hidden="true"><div class="comparison-bar" style="width: {{ metric.recent / comparison_max * 100 }}%;"></div></div><span>{{ "%.1f"|format(metric.recent) }}</span></div>
+                <div class="comparison-row"><span>Baseline</span><div class="comparison-track" aria-hidden="true"><div class="comparison-bar comparison-bar--baseline" style="width: {{ metric.baseline / comparison_max * 100 }}%;"></div></div><span>{{ "%.1f"|format(metric.baseline) }}</span></div>
                 <div class="stat-label" style="font-size: 0.8em; margin-top: 8px;">
                     Baseline {{ "%.1f"|format(metric.baseline) }} / 10
                     ({{ "%+.1f"|format(metric.delta) }})
@@ -424,6 +522,16 @@
         </div>
 
         {% if stats.goal_drift.goal_drift_items %}
+        <div class="mt-3">
+            {% for item in stats.goal_drift.goal_drift_items %}
+            {% set comparison_max = [item.planned_pct, item.actual_pct, 100]|max %}
+            <div class="mb-3">
+                <strong>{{ item.goal }}</strong>
+                <div class="comparison-row"><span>Planned</span><div class="comparison-track" aria-hidden="true"><div class="comparison-bar comparison-bar--baseline" style="width: {{ item.planned_pct / comparison_max * 100 }}%;"></div></div><span>{{ "%.1f"|format(item.planned_pct) }}%</span></div>
+                <div class="comparison-row"><span>Actual</span><div class="comparison-track" aria-hidden="true"><div class="comparison-bar" style="width: {{ item.actual_pct / comparison_max * 100 }}%;"></div></div><span>{{ "%.1f"|format(item.actual_pct) }}%</span></div>
+            </div>
+            {% endfor %}
+        </div>
         <div class="table-responsive mt-3">
             <table class="table table-sm align-middle mb-0">
                 <thead>
@@ -451,15 +559,10 @@
     </div>
     {% endif %}
 
-    <h2>Time by Goal (Tagged)</h2>
+    <h2>Time by Category</h2>
     <div class="card">
         {% if stats.tag_stats %}
-        <div class="pie-wrap">
-            <canvas id="tagPie" class="pie-canvas" width="170" height="170"
-                aria-label="Tag activity pie chart"></canvas>
-            <ul id="tagPieLegend" class="pie-legend"></ul>
-        </div>
-        <script id="tagPieData" type="application/json">{{ stats.tag_stats|tojson }}</script>
+        {{ distribution(stats.tag_stats, stats.total_seconds) }}
         {% else %}
         <p class="text-body-secondary" style="padding: 20px; text-align: center;">No tagged activities yet. Configure tags in
             config/tags.yaml</p>
@@ -469,12 +572,8 @@
     <h2>Time by Application</h2>
     <div class="card">
         {% if stats.app_stats %}
-        <div class="pie-wrap">
-            <canvas id="appPie" class="pie-canvas" width="170" height="170"
-                aria-label="Application activity pie chart"></canvas>
-            <ul id="appPieLegend" class="pie-legend"></ul>
-        </div>
-        <script id="appPieData" type="application/json">{{ stats.app_stats|tojson }}</script>
+        <p class="text-body-secondary mb-0">Up to 10 applications; other activity is not shown.</p>
+        {{ distribution(stats.app_stats, stats.total_seconds) }}
         {% else %}
         <p class="text-body-secondary" style="padding: 20px; text-align: center;">No activity data yet. Run the collector.</p>
         {% endif %}
@@ -483,153 +582,14 @@
     <h2>Repository Focus</h2>
     <div class="card">
         {% if stats.repo_stats %}
-        <div class="pie-wrap">
-            <canvas id="repoPie" class="pie-canvas" width="170" height="170"
-                aria-label="Repository activity pie chart"></canvas>
-            <ul id="repoPieLegend" class="pie-legend"></ul>
-        </div>
-        <script id="repoPieData" type="application/json">{{ stats.repo_stats|tojson }}</script>
+        <p class="text-body-secondary mb-0">Up to 5 repositories; activity without a detected repository is not shown.</p>
+        {{ distribution(stats.repo_stats, stats.total_seconds) }}
         {% else %}
         <p class="text-body-secondary" style="padding: 20px; text-align: center;">No repository activity detected in this window.</p>
         {% endif %}
     </div>
 
-    <h2>Daily Trend (Last 7 Days)</h2>
-    <div class="card">
-        {% if stats.daily_trend %}
-        <table>
-            <thead>
-                <tr>
-                    <th>Day</th>
-                    <th>Active Hours</th>
-                    <th>Meeting Hours (Proxy)</th>
-                    <th>Switches / Hour</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for row in stats.daily_trend %}
-                <tr>
-                    <td title="{{ row.day|human_datetime }}">{{ row.day_label or row.day|human_datetime }}</td>
-                    <td>{{ "%.2f"|format(row.active_hours) }}h</td>
-                    <td>{{ "%.2f"|format(row.meeting_hours) }}h</td>
-                    <td>{{ "%.2f"|format(row.switches_per_hour) }}</td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        {% else %}
-        <p class="text-body-secondary" style="padding: 20px; text-align: center;">Not enough daily data yet.</p>
-        {% endif %}
-    </div>
-
-    <h2>Quick Tips</h2>
-    <div class="card">
-        <ul style="margin-left: 20px; line-height: 1.8;">
-            <li><strong>Goal Attribution:</strong> Edit <code>config/tags.yaml</code> to tag your projects and goals.
-            </li>
-            <li><strong>Check Timeline:</strong> Visit the <a href="/timeline">Timeline</a> view to see a detailed
-                chronological breakdown.</li>
-            <li><strong>More Data:</strong> Run the collector for a week to see meaningful patterns emerge.</li>
-            <li><strong>Meeting Detection:</strong> Version 1.2 will auto-detect Teams, Zoom, and Meet meetings.</li>
-        </ul>
-    </div>
 </div>
-
-<script>
-    (() => {
-        const palette = [
-            "#0d6efd", "#198754", "#fd7e14", "#6f42c1", "#dc3545",
-            "#20c997", "#0dcaf0", "#ffc107", "#6610f2", "#d63384"
-        ];
-
-        const renderPieMap = (canvasId, legendId, dataId) => {
-            const canvas = document.getElementById(canvasId);
-            const legend = document.getElementById(legendId);
-            const dataNode = document.getElementById(dataId);
-            if (!canvas || !legend || !dataNode) {
-                return;
-            }
-
-            let mapData = {};
-            try {
-                mapData = JSON.parse(dataNode.textContent || "{}");
-            } catch (_error) {
-                return;
-            }
-
-            const entries = Object.entries(mapData)
-                .map(([name, totalSeconds]) => [String(name), Number(totalSeconds || 0)])
-                .filter((item) => Number.isFinite(item[1]) && item[1] > 0)
-                .sort((a, b) => b[1] - a[1])
-                .slice(0, 10);
-
-            if (!entries.length) {
-                return;
-            }
-
-            const total = entries.reduce((acc, item) => acc + item[1], 0);
-            if (!total) {
-                return;
-            }
-
-            const ctx = canvas.getContext("2d");
-            if (!ctx) {
-                return;
-            }
-
-            const cx = canvas.width / 2;
-            const cy = canvas.height / 2;
-            const radius = Math.min(cx, cy) - 2;
-            let startAngle = -Math.PI / 2;
-            legend.innerHTML = "";
-
-            entries.forEach(([label, value], index) => {
-                const angle = (value / total) * Math.PI * 2;
-                const color = palette[index % palette.length];
-
-                ctx.beginPath();
-                ctx.moveTo(cx, cy);
-                ctx.arc(cx, cy, radius, startAngle, startAngle + angle);
-                ctx.closePath();
-                ctx.fillStyle = color;
-                ctx.fill();
-
-                const li = document.createElement("li");
-
-                const nameWrap = document.createElement("span");
-                nameWrap.className = "legend-name";
-
-                const dot = document.createElement("span");
-                dot.className = "legend-dot";
-                dot.style.background = color;
-
-                const text = document.createElement("span");
-                text.className = "legend-text";
-                text.title = label;
-                text.textContent = label;
-
-                nameWrap.appendChild(dot);
-                nameWrap.appendChild(text);
-
-                const stats = document.createElement("span");
-                const pct = ((value / total) * 100).toFixed(1);
-                const hours = (value / 3600).toFixed(1);
-                stats.textContent = `${hours}h (${pct}%)`;
-
-                li.appendChild(nameWrap);
-                li.appendChild(stats);
-                legend.appendChild(li);
-
-                startAngle += angle;
-            });
-        };
-
-        renderPieMap("tagPie", "tagPieLegend", "tagPieData");
-        renderPieMap("appPie", "appPieLegend", "appPieData");
-        renderPieMap("repoPie", "repoPieLegend", "repoPieData");
-    })();
-
-</script>
 
 <script>
     (() => {

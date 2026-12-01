@@ -71,11 +71,11 @@ Dashboard behavior is controlled by `dashboard_mode` in settings.
 The dashboard homepage shows:
 
 - **Total Active Time** — Active hours in selected mode/source
-- **Time by Goal/Tag** — Allocation by tag
-- **Time by Application** — Top applications by active time
-- **Repository breakdown** — Top repos by active time
+- **Time by category** — Ranked tagged and untagged activity
+- **Time by application** — Top applications as a share of total active time
+- **Repository breakdown** — Top repositories as a share of total active time
 - **Meeting proxy and switch metrics** — Meeting-time proxy and context-switch rate
-- **Daily trend row** — 7-day active, meeting, and switch density trend
+- **Daily trend** — Recorded daily active hours with meeting-proxy and switch-rate details
 - **Sync health summary** — Available in sync-server mode
 
 When running in sync-server mode, overview values are aggregated from synced multi-device records.
@@ -88,6 +88,7 @@ The timeline view shows a detailed chronological breakdown of activity sessions:
 - **Rich metadata** — App, title, domain, repo, branch, tag, idle/active state
 - **Filtering** — Days, tag, app, and sync dimensions (user/device where applicable)
 - **Chart + table view** — Trend visualization plus recent rows
+- **Sample limits** — Filters and charts operate on up to 2,000 loaded sessions; the local chart displays up to 300 of those matches
 
 ### Journal and Work Events
 

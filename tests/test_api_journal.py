@@ -376,6 +376,9 @@ class JournalApiTests(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Daily Trend (Last 7 Days)", response.text)
+        self.assertIn('aria-label="Active hours by recorded day"', response.text)
+        self.assertIn("1.00h", response.text)
+        self.assertIn("100.0% of active time", response.text)
         self.assertIn(f">{recent_day.strftime('%a')}</td>", response.text)
         self.assertNotIn(">2026-07-10</td>", response.text)
 
@@ -569,6 +572,30 @@ class JournalApiTests(unittest.TestCase):
         self.assertIn("45", response.text)
         self.assertNotIn("Other user exercise", response.text)
         self.assertIn("<td>8</td><td>3</td>", response.text)
+        self.assertIn("More recorded days are needed", response.text)
+        self.assertNotIn(
+            'aria-label="Recorded energy and stress ratings"', response.text
+        )
+
+        previous_day = today - timedelta(days=2)
+        with sqlite3.connect(self.db_path) as connection:
+            connection.execute(
+                "INSERT INTO daily_reflections "
+                "(date, energy, stress, created_at, updated_at, user_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    previous_day.date().isoformat(),
+                    6,
+                    None,
+                    previous_day.isoformat(),
+                    previous_day.isoformat(),
+                    user_id,
+                ),
+            )
+        response = self.client.get("/wellbeing")
+        self.assertIn('aria-label="Recorded energy and stress ratings"', response.text)
+        self.assertIn("6/10", response.text)
+        self.assertIn("Missing dates and ratings are not shown", response.text)
 
     def test_burnout_trends_can_scope_user(self) -> None:
         with sqlite3.connect(self.db_path) as connection:

@@ -292,6 +292,7 @@
     <h2 class="mb-0">Recent Journal Entries</h2>
     <div class="card journal-card p-3 p-md-4">
         {% if entries %}
+        <div class="table-responsive" tabindex="0" role="region" aria-label="Recent journal entries">
         <table>
             <thead>
                 <tr>
@@ -313,7 +314,7 @@
                     <td><strong>{{ e.title }}</strong></td>
                     <td>{{ (e.notes or "")[:140] }}{% if e.notes and e.notes|length > 140 %}...{% endif %}</td>
                     <td>
-                        <button class="btn btn-outline-dark btn-sm edit-entry-btn m-1" type="button"
+                        <button class="btn btn-outline-secondary btn-sm edit-entry-btn m-1" type="button"
                             data-journal-id="{{ e.id }}">
                             Edit
                         </button>
@@ -326,6 +327,7 @@
                 {% endfor %}
             </tbody>
         </table>
+        </div>
         <div id="correlation-panel" class="card" style="margin-top: 14px; display: none;"></div>
         {% else %}
         <p class="muted">No journal entries yet.</p>
@@ -335,6 +337,7 @@
     <h2 class="mb-0">Recent Reflections</h2>
     <div class="card journal-card p-3 p-md-4">
         {% if reflections %}
+        <div class="table-responsive" tabindex="0" role="region" aria-label="Recent reflections">
         <table>
             <thead>
                 <tr>
@@ -355,7 +358,7 @@
                     <td>{{ (r.wins or "")[:80] }}{% if r.wins and r.wins|length > 80 %}...{% endif %}</td>
                     <td>{{ (r.problems or "")[:80] }}{% if r.problems and r.problems|length > 80 %}...{% endif %}</td>
                     <td>
-                        <button class="btn btn-outline-dark btn-sm edit-reflection-btn m-1" type="button"
+                        <button class="btn btn-outline-secondary btn-sm edit-reflection-btn m-1" type="button"
                             data-reflection-date="{{ r.date }}">
                             Edit
                         </button>
@@ -368,6 +371,7 @@
                 {% endfor %}
             </tbody>
         </table>
+        </div>
         <div id="reflection-correlation-panel" class="card" style="margin-top: 14px; display: none;"></div>
         {% else %}
         <p class="muted">No reflections yet.</p>
@@ -377,6 +381,7 @@
     <h2 class="mb-0">Recent Work Events</h2>
     <div class="card journal-card p-3 p-md-4">
         {% if work_events %}
+        <div class="table-responsive" tabindex="0" role="region" aria-label="Recent work events">
         <table>
             <thead>
                 <tr>
@@ -409,7 +414,7 @@
                     </td>
                     <td>{{ event.project or "-" }}</td>
                     <td>
-                        <button class="btn btn-outline-dark btn-sm edit-work-event-btn m-1" type="button"
+                        <button class="btn btn-outline-secondary btn-sm edit-work-event-btn m-1" type="button"
                             data-event-id="{{ event.id }}">
                             Edit
                         </button>
@@ -422,6 +427,7 @@
                 {% endfor %}
             </tbody>
         </table>
+        </div>
         <div id="work-event-correlation-panel" class="card" style="margin-top: 14px; display: none;"></div>
         {% else %}
         <p class="muted">No work events yet.</p>
