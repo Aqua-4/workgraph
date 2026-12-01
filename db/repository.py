@@ -1393,6 +1393,30 @@ class ActivityRepository:
         )
         return list(cursor.fetchall())
 
+    def workout_records(self) -> dict[str, dict[str, int]]:
+        cursor = self._connection.execute(
+            """
+            SELECT exercise_name, metadata
+            FROM wellbeing_events
+            WHERE reminder_type = ? AND action = ? AND exercise_name IS NOT NULL
+            """,
+            ("workout", "workout_complete"),
+        )
+        records: dict[str, dict[str, int]] = {}
+        for row in cursor:
+            try:
+                metadata = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(metadata, dict):
+                continue
+            for unit in ("reps", "duration_seconds"):
+                value = metadata.get(unit)
+                if type(value) is int and value > 0:
+                    exercise_records = records.setdefault(row["exercise_name"], {})
+                    exercise_records[unit] = max(exercise_records.get(unit, 0), value)
+        return records
+
     def backup_database(self, backup_dir: str | Path = "backups") -> Path:
         backup_directory = Path(backup_dir)
         backup_directory.mkdir(parents=True, exist_ok=True)

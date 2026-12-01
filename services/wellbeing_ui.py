@@ -6,13 +6,17 @@ from queue import Queue
 
 from services.wellbeing import WellbeingPrompt, WellbeingSettings
 
+SNOOZE_INTERVALS = (5, 10, 20, 30)
+WellbeingActionValue = str | int | tuple[str, int] | None
+
 
 class TkWellbeingUI:
     def __init__(
         self,
         root,
-        action_queue: Queue[tuple[str, str | None]],
+        action_queue: Queue[tuple[str, WellbeingActionValue]],
         settings: WellbeingSettings,
+        workout_records: Callable[[], dict[str, dict[str, int]]] | None = None,
     ) -> None:
         import tkinter as tk
         from tkinter import ttk
@@ -20,10 +24,13 @@ class TkWellbeingUI:
         self.root = root
         self.action_queue = action_queue
         self.settings = settings
+        self.workout_records = workout_records or (lambda: {})
         self._tk = tk
         self._ttk = ttk
         self._windows: dict[str, object] = {}
         self._selected_exercises: dict[str, object] = {}
+        self._workout_amount = None
+        self._workout_error = None
 
     def show_greeting(
         self, hour: int, statuses: Callable[[], list[tuple[str, str]]] | None = None
@@ -105,10 +112,7 @@ class TkWellbeingUI:
         if prompt.kind == "break":
             self._button_row(
                 frame,
-                (
-                    (f"Snooze {self.settings.break_snooze_minutes}m", "break_snooze"),
-                    ("Break taken", "break_taken"),
-                ),
+                (("Break taken", "break_taken"),),
                 row=2,
             )
         elif prompt.kind == "idle":
@@ -117,7 +121,6 @@ class TkWellbeingUI:
                 (
                     ("Taking a break", "idle_break"),
                     ("Still working", "idle_working"),
-                    ("Snooze", "idle_snooze"),
                 ),
                 row=2,
             )
@@ -126,37 +129,68 @@ class TkWellbeingUI:
                 value=prompt.exercises[0].name if prompt.exercises else ""
             )
             self._selected_exercises[prompt.kind] = selected_exercise
-            for index, exercise in enumerate(prompt.exercises, start=2):
-                quantity = (
-                    f"{exercise.reps} reps"
-                    if exercise.reps is not None
-                    else f"{exercise.duration_seconds} seconds"
+            exercises = {exercise.name: exercise for exercise in prompt.exercises}
+            records = self.workout_records()
+            exercise_selector = self._ttk.Combobox(
+                frame,
+                textvariable=selected_exercise,
+                values=tuple(exercises),
+                state="readonly",
+                width=30,
+            )
+            exercise_selector.grid(row=2, column=0, sticky="ew")
+            amount_frame = self._ttk.Frame(frame)
+            amount_frame.grid(row=3, column=0, sticky="w", pady=(10, 0))
+            self._workout_amount = self._tk.StringVar(value="")
+            self._ttk.Entry(
+                amount_frame, textvariable=self._workout_amount, width=8
+            ).grid(row=0, column=0, sticky="w")
+            unit_label = self._ttk.Label(amount_frame)
+            unit_label.grid(row=0, column=1, padx=(8, 0))
+            best_label = self._ttk.Label(frame)
+            best_label.grid(row=4, column=0, sticky="w", pady=(8, 0))
+            self._workout_error = self._tk.StringVar(value="")
+            self._ttk.Label(frame, textvariable=self._workout_error).grid(
+                row=5, column=0, sticky="w"
+            )
+
+            def update_exercise(*_args) -> None:
+                exercise = exercises.get(selected_exercise.get())
+                if exercise is None:
+                    unit_label.configure(text="")
+                    best_label.configure(text="")
+                    return
+                unit = "reps" if exercise.unit == "reps" else "seconds"
+                best = records.get(exercise.name, {}).get(exercise.unit)
+                unit_label.configure(text=unit)
+                best_label.configure(
+                    text=(
+                        f"Best: {best} {unit}" if best is not None else "Best: none yet"
+                    )
                 )
-                self._ttk.Radiobutton(
-                    frame,
-                    text=f"{exercise.name} ({quantity})",
-                    value=exercise.name,
-                    variable=selected_exercise,
-                ).grid(row=index, column=0, sticky="w", pady=2)
+                self._workout_amount.set("")
+                self._workout_error.set("")
+
+            exercise_selector.bind("<<ComboboxSelected>>", update_exercise)
+            update_exercise()
             self._button_row(
                 frame,
                 (
-                    ("Snooze", "workout_snooze"),
                     ("Workout complete", "workout_complete"),
                     ("Skip for today", "workout_skip"),
                 ),
-                row=len(prompt.exercises) + 2,
+                row=6,
                 spaced=True,
             )
         else:
             self._button_row(
                 frame,
-                (
-                    (f"Snooze {self.settings.water_snooze_minutes}m", "water_snooze"),
-                    ("Completed", "water_complete"),
-                ),
+                (("Completed", "water_complete"),),
                 row=2,
             )
+
+        snooze_row = 7 if prompt.kind == "workout" else 3
+        self._snooze_row(frame, prompt.kind, row=snooze_row)
 
         window.update_idletasks()
         window.deiconify()
@@ -182,22 +216,42 @@ class TkWellbeingUI:
             )
             button.grid(row=0, column=column, padx=(8 if spaced or column else 0, 0))
 
-    def _submit_action(self, action: str) -> bool:
+    def _snooze_row(self, frame, kind: str, *, row: int) -> None:
+        snooze_frame = self._ttk.Frame(frame)
+        snooze_frame.grid(row=row, column=0, sticky="w", pady=(8, 0))
+        self._ttk.Label(snooze_frame, text="Snooze:").grid(row=0, column=0)
+        for column, minutes in enumerate(SNOOZE_INTERVALS, start=1):
+            self._ttk.Button(
+                snooze_frame,
+                text=f"+{minutes} min",
+                command=lambda selected_minutes=minutes: self._submit_action(
+                    f"{kind}_snooze", selected_minutes
+                ),
+            ).grid(row=0, column=column, padx=(8, 0))
+
+    def _submit_action(self, action: str, snooze_minutes: int | None = None) -> bool:
         kind = action.partition("_")[0]
         selected_exercise = self._selected_exercises.get(kind)
-        exercise_name = (
-            selected_exercise.get()
-            if action == "workout_complete" and selected_exercise is not None
-            else None
-        )
+        value: WellbeingActionValue = snooze_minutes
+        if action == "workout_complete":
+            exercise_name = selected_exercise.get() if selected_exercise else ""
+            amount = self._workout_amount.get().strip() if self._workout_amount else ""
+            if not exercise_name or not amount.isdecimal() or int(amount) <= 0:
+                if self._workout_error is not None:
+                    self._workout_error.set("Enter a positive whole number.")
+                return False
+            value = (exercise_name, int(amount))
         try:
-            self.action_queue.put_nowait((action, exercise_name))
+            self.action_queue.put_nowait((action, value))
         except queue.Full:
             return False
         window = self._windows.pop(kind, None)
         if window is not None:
             window.destroy()
         self._selected_exercises.pop(kind, None)
+        if kind == "workout":
+            self._workout_amount = None
+            self._workout_error = None
         return True
 
     def close(self) -> None:
@@ -205,6 +259,8 @@ class TkWellbeingUI:
             window.destroy()
         self._windows.clear()
         self._selected_exercises.clear()
+        self._workout_amount = None
+        self._workout_error = None
 
     @staticmethod
     def _ignore_close(_event=None) -> str:

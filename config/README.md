@@ -91,7 +91,7 @@ idle_threshold_seconds: 600  # 10 minutes
 
 Idle, workout, and water prompts are disabled by default. The defaults are a
 10-minute idle threshold, 90-minute workout interval, 60-minute water interval,
-15-minute water snooze, and a local 09:00-17:00 operating window. Workout and water
+and a local 09:00-17:00 operating window. Workout and water
 intervals continue through meetings, reading, and OS idle; prompts due outside the
 window wait until it opens again. Existing break reminders and time announcements
 remain controlled by their own settings.
@@ -101,30 +101,30 @@ Add personal reminder values to `config/my-settings.yaml`:
 ```yaml
 idle_check_enabled: true
 idle_check_minutes: 10
-idle_check_snooze_minutes: 5
 workout_reminders_enabled: true
 workout_interval_minutes: 90
-workout_snooze_minutes: 15
 water_reminders_enabled: true
 water_interval_minutes: 60
-water_snooze_minutes: 15
 wellbeing_start_time: "09:00"
 wellbeing_end_time: "17:00"
 workout_exercises:
-  - name: Push-ups
-    reps: 10
-  - name: Squats
-    reps: 15
-  - name: Jumping jacks
-    duration_seconds: 30
-  - name: Gyroball wrist workout
-    duration_seconds: 60
+  Push-ups: reps
+  Squats: reps
+  Jumping jacks: duration_seconds
+  Gyroball wrist workout: duration_seconds
 ```
+
+Each exercise maps to `reps` or `duration_seconds`. Enter a positive whole number
+when completing a workout; the popup shows the highest previously entered value
+for that exercise and unit. Completions are self-reported, and older completions
+without an entered quantity do not count as records. Previous list-style exercise
+settings remain supported, but their fixed quantities are no longer used as targets.
 
 Tkinter popups require a graphical desktop session. If Tk cannot open, WorkGraph
 uses desktop notifications; these fallback notifications do not offer interactive
-actions. Water and workout prompts can appear independently. The water prompt
-retries during the operating window and its Tk popup has only a Snooze action.
+actions. Water and workout prompts can appear independently. Each Tk reminder
+offers snooze intervals of 5, 10, 20, and 30 minutes. Water notifications
+retry during the operating window when Tk is unavailable.
 Idle prompts require available OS idle data; the existing
 detector does not provide it on macOS.
 
@@ -153,7 +153,6 @@ Add the desired flat settings to `config/my-settings.yaml`:
 ```yaml
 break_reminders_enabled: true
 break_work_minutes: 50
-break_snooze_minutes: 10
 time_announcements_enabled: true
 time_announcement_interval_minutes: 30
 time_announcement_active_only: true
@@ -178,8 +177,12 @@ uv run workgraph wellbeing snooze
 uv run workgraph wellbeing break
 ```
 
-Requests are processed on the collector's next sample. The snooze interval counts
-active time; reminder state is local and resets when the collector restarts. If idle
+Requests are processed on the collector's next sample. Break snoozes use the
+accumulated work timer, which continues during idle; other snoozes use elapsed
+time. The CLI and notification snooze use
+10 minutes, and "Still working" delays the idle prompt by 5 minutes. Legacy
+per-reminder snooze settings still apply to these non-choice actions. Reminder
+state is local and resets when the collector restarts. If idle
 detection fails, the work timer pauses and the collector logs a warning. Failed
 notifications or speech also produce warnings without stopping collection.
 

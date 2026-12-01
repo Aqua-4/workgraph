@@ -25,7 +25,7 @@ from services.activity_tagger import ActivityTagger
 from services.logging_config import configure_logging as _configure_logging
 from services.wellbeing import WellbeingPrompt, WellbeingService, WellbeingSettings
 from services.wellbeing_delivery import WellbeingDelivery, read_control_commands
-from services.wellbeing_ui import TkWellbeingUI
+from services.wellbeing_ui import TkWellbeingUI, WellbeingActionValue
 from workgraph.models import ActivitySample, utc_now
 
 LOGGER = logging.getLogger(__name__)
@@ -95,8 +95,8 @@ class CollectorService:
             self.wellbeing_delivery.speak,
             max_sample_gap=max(60, settings.poll_interval_seconds * 3),
         )
-        self._wellbeing_actions: queue.Queue[tuple[str, str | None]] = queue.Queue(
-            maxsize=16
+        self._wellbeing_actions: queue.Queue[tuple[str, WellbeingActionValue]] = (
+            queue.Queue(maxsize=16)
         )
         self._wellbeing_ui: TkWellbeingUI | None = None
         self._tk_root = None
@@ -195,7 +195,10 @@ class CollectorService:
         root.withdraw()
         self._tk_root = root
         self._wellbeing_ui = TkWellbeingUI(
-            root, self._wellbeing_actions, self.settings.wellbeing
+            root,
+            self._wellbeing_actions,
+            self.settings.wellbeing,
+            self.repository.workout_records,
         )
         root.after(0, self._collect_tk_tick)
         root.mainloop()
@@ -547,31 +550,45 @@ class CollectorService:
     def _process_wellbeing_actions(self, tick: float, now) -> None:
         while True:
             try:
-                action, exercise_name = self._wellbeing_actions.get_nowait()
+                action, value = self._wellbeing_actions.get_nowait()
             except queue.Empty:
                 return
+            exercise_name = value if isinstance(value, str) else None
+            selected_minutes = value if isinstance(value, int) else None
+            workout_amount = None
+            if action == "workout_complete" and isinstance(value, tuple):
+                exercise_name, workout_amount = value
             if action == "break_snooze":
-                self.wellbeing.snooze()
+                self.wellbeing.snooze(selected_minutes)
                 continue
             if action == "break_taken":
                 self.wellbeing.take_break()
                 continue
             prompt = self.wellbeing.prompt_for_action(action)
             if prompt is None or not self.wellbeing.apply_action(
-                action, tick, now, exercise_name
+                action, tick, now, exercise_name, selected_minutes, workout_amount
             ):
                 continue
             metadata = None
             if action.endswith("snooze") or action == "idle_working":
-                snooze_minutes = {
-                    "idle_snooze": self.settings.wellbeing.idle_check_snooze_minutes,
-                    "idle_working": self.settings.wellbeing.idle_check_snooze_minutes,
-                    "workout_snooze": self.settings.wellbeing.workout_snooze_minutes,
-                    "water_snooze": self.settings.wellbeing.water_snooze_minutes,
-                }[action]
+                settings = self.settings.wellbeing
+                snooze_minutes = (
+                    selected_minutes
+                    or {
+                        "idle_snooze": settings.idle_check_snooze_minutes,
+                        "idle_working": settings.idle_check_snooze_minutes,
+                        "workout_snooze": settings.workout_snooze_minutes,
+                        "water_snooze": settings.water_snooze_minutes,
+                    }[action]
+                )
                 metadata = {"snooze_minutes": snooze_minutes}
             if action == "workout_complete":
-                metadata = {"verified": False}
+                exercise = next(
+                    exercise
+                    for exercise in self.settings.wellbeing.workout_exercises
+                    if exercise.name == exercise_name
+                )
+                metadata = {"verified": False, exercise.unit: workout_amount}
             self.repository.save_wellbeing_event(
                 created_at=now,
                 reminder_type=prompt.kind,

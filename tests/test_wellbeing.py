@@ -194,6 +194,23 @@ def test_new_wellbeing_settings_defaults() -> None:
     assert len(settings.workout_exercises) == 4
 
 
+def test_exercise_mapping_and_legacy_settings_define_units_without_targets() -> None:
+    mapped = WellbeingSettings(
+        workout_exercises={"Push-ups": "reps", "Plank": "duration_seconds"}
+    )
+    legacy = WellbeingSettings(workout_exercises=({"name": "Push-ups", "reps": 10},))
+    assert [
+        (exercise.name, exercise.unit) for exercise in mapped.workout_exercises
+    ] == [
+        ("Push-ups", "reps"),
+        ("Plank", "duration_seconds"),
+    ]
+    assert legacy.workout_exercises[0].unit == "reps"
+    assert not hasattr(legacy.workout_exercises[0], "reps")
+    with pytest.raises(ValidationError):
+        WellbeingSettings(workout_exercises={"Plank": "minutes"})
+
+
 def test_idle_check_requires_available_idle_measurement() -> None:
     settings = WellbeingSettings(idle_check_enabled=True, idle_check_minutes=10)
     service = WellbeingService(settings, lambda text: None, lambda text: None)
@@ -222,7 +239,12 @@ def test_workout_timer_runs_through_os_idle_and_actions_reset_it() -> None:
     assert prompt.kind == "workout"
     assert len(prompt.exercises) == 4
     assert not service.apply_action("workout_complete", 60, now)
-    assert service.apply_action("workout_complete", 60, now, exercise_name="Push-ups")
+    assert not service.apply_action(
+        "workout_complete", 60, now, exercise_name="Push-ups"
+    )
+    assert service.apply_action(
+        "workout_complete", 60, now, exercise_name="Push-ups", workout_amount=12
+    )
     assert service.next_prompt(119, now, 3600, True) is None
     assert service.next_prompt(120, now, 3600, True) is not None
 
@@ -266,6 +288,42 @@ def test_due_prompts_are_prioritized_and_snoozes_recur() -> None:
     assert service.next_prompt(119, now, 0, True) is None
     prompt = service.next_prompt(120, now, 0, True)
     assert prompt is not None and prompt.kind == "water"
+
+
+def test_selected_water_snooze_controls_next_deadline() -> None:
+    service = WellbeingService(
+        WellbeingSettings(water_reminders_enabled=True, water_interval_minutes=1),
+        lambda text: None,
+        lambda text: None,
+    )
+    now = datetime(2026, 11, 15, 10)
+    service.next_prompts(0, now, 0, True)
+    service.next_prompts(60, now, 0, True)
+
+    assert not service.apply_action("water_snooze", 60, now, snooze_minutes=0)
+    assert service.apply_action("water_snooze", 60, now, snooze_minutes=20)
+    assert service.next_prompts(1259, now, 0, True) == ()
+    assert service.next_prompts(1260, now, 0, True)[0].kind == "water"
+
+
+@pytest.mark.parametrize("kind", ["idle", "workout"])
+def test_selected_snooze_controls_other_reminder_deadlines(kind: str) -> None:
+    service = WellbeingService(
+        WellbeingSettings(
+            idle_check_enabled=kind == "idle",
+            idle_check_minutes=1,
+            workout_reminders_enabled=kind == "workout",
+            workout_interval_minutes=1,
+        ),
+        lambda text: None,
+        lambda text: None,
+    )
+    now = datetime(2026, 11, 15, 10)
+    service.next_prompts(0, now, 0, True)
+    assert service.next_prompts(60, now, 60, True)[0].kind == kind
+    assert service.apply_action(f"{kind}_snooze", 60, now, snooze_minutes=30)
+    assert service.next_prompts(1859, now, 60, True) == ()
+    assert service.next_prompts(1860, now, 60, True)[0].kind == kind
 
 
 def test_due_prompts_and_actions_are_independent_without_idle_detection() -> None:
@@ -370,30 +428,31 @@ def test_water_popup_offers_snooze_and_completion() -> None:
         patch("tkinter.ttk.Label"),
         patch("tkinter.ttk.Button") as button,
     ):
-        actions: Queue[tuple[str, str | None]] = Queue(maxsize=2)
+        actions: Queue[tuple[str, str | int | None]] = Queue(maxsize=2)
         ui = TkWellbeingUI(MagicMock(), actions, WellbeingSettings())
         ui.show(WellbeingPrompt("water", "Stay hydrated", "Take a few sips."))
 
     window.protocol.assert_called_once_with("WM_DELETE_WINDOW", ui._ignore_close)
     window.bind.assert_any_call("<Escape>", ui._ignore_close)
     assert ui._ignore_close() == "break"
-    assert button.call_count == 2
+    assert button.call_count == 5
     assert [call.kwargs["text"] for call in button.call_args_list] == [
-        "Snooze 15m",
         "Completed",
+        "+5 min",
+        "+10 min",
+        "+20 min",
+        "+30 min",
     ]
     button.call_args_list[0].kwargs["command"]()
-    assert actions.get_nowait() == ("water_snooze", None)
-    button.call_args_list[1].kwargs["command"]()
     assert actions.get_nowait() == ("water_complete", None)
 
 
 @pytest.mark.parametrize(
-    ("button_index", "label", "action"),
-    [(0, "Snooze 2m", "break_snooze"), (1, "Break taken", "break_taken")],
+    ("button_index", "label", "action", "value"),
+    [(0, "Break taken", "break_taken", None), (1, "+5 min", "break_snooze", 5)],
 )
 def test_break_popup_buttons_submit_actions(
-    button_index: int, label: str, action: str
+    button_index: int, label: str, action: str, value: int | None
 ) -> None:
     window = MagicMock()
     with (
@@ -402,15 +461,93 @@ def test_break_popup_buttons_submit_actions(
         patch("tkinter.ttk.Label"),
         patch("tkinter.ttk.Button") as button,
     ):
-        actions: Queue[tuple[str, str | None]] = Queue()
-        ui = TkWellbeingUI(
-            MagicMock(), actions, WellbeingSettings(break_snooze_minutes=2)
-        )
+        actions: Queue[tuple[str, str | int | None]] = Queue()
+        ui = TkWellbeingUI(MagicMock(), actions, WellbeingSettings())
         ui.show(WellbeingPrompt("break", "Time for a break", "Stretch"))
 
     assert button.call_args_list[button_index].kwargs["text"] == label
     button.call_args_list[button_index].kwargs["command"]()
-    assert actions.get_nowait() == (action, None)
+    assert actions.get_nowait() == (action, value)
+    window.destroy.assert_called_once()
+
+
+@pytest.mark.parametrize("kind", ["break", "idle", "workout", "water"])
+@pytest.mark.parametrize("minutes", [5, 10, 20, 30])
+def test_popup_snooze_choices_submit_selected_interval(kind: str, minutes: int) -> None:
+    with (
+        patch("tkinter.Toplevel", return_value=MagicMock()),
+        patch("tkinter.StringVar", return_value=MagicMock()),
+        patch("tkinter.ttk.Frame", return_value=MagicMock()),
+        patch("tkinter.ttk.Label"),
+        patch("tkinter.ttk.Button") as button,
+        patch("tkinter.ttk.Radiobutton"),
+    ):
+        actions: Queue[tuple[str, str | int | None]] = Queue()
+        ui = TkWellbeingUI(MagicMock(), actions, WellbeingSettings())
+        ui.show(WellbeingPrompt(kind, "Reminder", "Message"))
+
+    selected = next(
+        call
+        for call in button.call_args_list
+        if call.kwargs["text"] == f"+{minutes} min"
+    )
+    selected.kwargs["command"]()
+    assert actions.get_nowait() == (f"{kind}_snooze", minutes)
+
+
+def test_workout_popup_shows_best_and_validates_entered_amount() -> None:
+    class FakeStringVar:
+        def __init__(self, value: str = "") -> None:
+            self.value = value
+
+        def get(self) -> str:
+            return self.value
+
+        def set(self, value: str) -> None:
+            self.value = value
+
+    settings = WellbeingSettings(
+        workout_exercises={"Push-ups": "reps", "Plank": "duration_seconds"}
+    )
+    actions = Queue()
+    window = MagicMock()
+    with (
+        patch("tkinter.Toplevel", return_value=window),
+        patch("tkinter.StringVar", side_effect=FakeStringVar),
+        patch("tkinter.ttk.Frame", return_value=MagicMock()),
+        patch("tkinter.ttk.Label") as label,
+        patch("tkinter.ttk.Button") as button,
+        patch("tkinter.ttk.Combobox") as combobox,
+        patch("tkinter.ttk.Entry"),
+    ):
+        ui = TkWellbeingUI(
+            MagicMock(),
+            actions,
+            settings,
+            lambda: {"Push-ups": {"reps": 12}, "Plank": {"duration_seconds": 45}},
+        )
+        ui.show(
+            WellbeingPrompt("workout", "Workout", "Move", settings.workout_exercises)
+        )
+
+    best_label = label.return_value
+    best_label.configure.assert_any_call(text="Best: 12 reps")
+    complete = next(
+        call.kwargs["command"]
+        for call in button.call_args_list
+        if call.kwargs["text"] == "Workout complete"
+    )
+    complete()
+    assert actions.empty()
+    assert ui._workout_error.get() == "Enter a positive whole number."
+    window.destroy.assert_not_called()
+
+    ui._selected_exercises["workout"].set("Plank")
+    combobox.return_value.bind.call_args.args[1](None)
+    best_label.configure.assert_any_call(text="Best: 45 seconds")
+    ui._workout_amount.set("55")
+    complete()
+    assert actions.get_nowait() == ("workout_complete", ("Plank", 55))
     window.destroy.assert_called_once()
 
 
@@ -1292,17 +1429,91 @@ def test_collector_persists_water_snooze_action(tmp_path: Path) -> None:
             collector.collect_once()
             assert collector.wellbeing.active_prompt is not None
             assert collector.wellbeing.active_prompt.kind == "water"
-            collector._wellbeing_actions.put_nowait(("water_snooze", None))
+            collector._wellbeing_actions.put_nowait(("water_snooze", 20))
             collector.collect_once()
 
         events = collector.repository.recent_wellbeing_events()
         assert len(events) == 1
         assert events[0]["reminder_type"] == "water"
         assert events[0]["action"] == "water_snooze"
-        assert json.loads(events[0]["metadata"]) == {"snooze_minutes": 15}
+        assert json.loads(events[0]["metadata"]) == {"snooze_minutes": 20}
+        assert collector.wellbeing._water_deadline == 61 + 20 * 60
         notify.assert_called_once_with("Stay hydrated", "Take a few sips of water.")
     finally:
         collector._running = False
+        collector.repository.close()
+        collector.wellbeing_delivery.close()
+
+
+def test_workout_records_use_highest_entered_values_and_ignore_old_events(
+    tmp_path: Path,
+) -> None:
+    collector = CollectorService(
+        CollectorSettings(
+            database_path=str(tmp_path / "activity.db"),
+            identity_path=str(tmp_path / "identity.json"),
+        )
+    )
+    repository = collector.repository
+    now = datetime(2026, 11, 15, 10)
+    try:
+        for metadata in (
+            {"verified": False},
+            {"reps": 10},
+            {"reps": 7},
+            {"reps": 14},
+            {"duration_seconds": 45},
+        ):
+            repository.save_wellbeing_event(
+                created_at=now,
+                reminder_type="workout",
+                action="workout_complete",
+                exercise_name="Push-ups",
+                metadata=metadata,
+            )
+        assert repository.workout_records() == {
+            "Push-ups": {"reps": 14, "duration_seconds": 45}
+        }
+    finally:
+        repository.close()
+        collector.wellbeing_delivery.close()
+
+
+def test_collector_records_entered_workout_amounts(tmp_path: Path) -> None:
+    now = datetime(2026, 11, 15, 10)
+    collector = CollectorService(
+        CollectorSettings(
+            database_path=str(tmp_path / "activity.db"),
+            identity_path=str(tmp_path / "identity.json"),
+            wellbeing=WellbeingSettings(
+                workout_reminders_enabled=True,
+                workout_interval_minutes=1,
+                workout_exercises={"Push-ups": "reps", "Plank": "duration_seconds"},
+            ),
+        )
+    )
+    try:
+        collector.wellbeing.next_prompts(0, now, 0, True)
+        for tick, exercise, amount in (
+            (60, "Push-ups", 12),
+            (120, "Push-ups", 8),
+            (180, "Plank", 45),
+        ):
+            collector.wellbeing.next_prompts(tick, now, 0, True)
+            collector._wellbeing_actions.put_nowait(
+                ("workout_complete", (exercise, amount))
+            )
+            collector._process_wellbeing_actions(tick, now)
+        assert collector.repository.workout_records() == {
+            "Push-ups": {"reps": 12},
+            "Plank": {"duration_seconds": 45},
+        }
+        events = collector.repository.recent_wellbeing_events()
+        assert json.loads(events[0]["metadata"]) == {
+            "verified": False,
+            "duration_seconds": 45,
+        }
+    finally:
         collector.repository.close()
         collector.wellbeing_delivery.close()
 
@@ -1316,7 +1527,6 @@ def test_break_reminder_uses_popup_and_processes_actions(tmp_path: Path) -> None
             wellbeing=WellbeingSettings(
                 break_reminders_enabled=True,
                 break_work_minutes=1,
-                break_snooze_minutes=2,
             ),
         )
     )
@@ -1343,9 +1553,9 @@ def test_break_reminder_uses_popup_and_processes_actions(tmp_path: Path) -> None
             prompt = collector._wellbeing_ui.show.call_args.args[0]
             assert prompt.kind == "break"
             notify.assert_not_called()
-            collector._wellbeing_actions.put_nowait(("break_snooze", None))
+            collector._wellbeing_actions.put_nowait(("break_snooze", 5))
             collector.collect_once()
-            assert collector.wellbeing.next_reminder == 180
+            assert collector.wellbeing.next_reminder == 360
             collector.collect_once()
             collector._wellbeing_actions.put_nowait(("break_taken", None))
             collector.collect_once()
