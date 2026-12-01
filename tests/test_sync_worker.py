@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from db.repository import ActivityRepository
-from services.sync_config import SyncEntity
+from services.sync_config import SyncEntity, load_sync_entities
 from services.sync_worker import SyncWorker, SyncWorkerSettings
 from workgraph.models import ActivitySession
 
@@ -22,14 +22,20 @@ class FakeSyncClient:
     def push(self, payload: dict) -> dict:
         self.push_payloads.append(payload)
         if self._push_responses:
-            return self._push_responses.pop(0)
-        return {}
+            response = self._push_responses.pop(0)
+        else:
+            response = {}
+        response.setdefault("supported_entities", list(load_sync_entities()))
+        return response
 
     def pull(self, payload: dict) -> dict:
         self.pull_payloads.append(payload)
         if self._pull_responses:
-            return self._pull_responses.pop(0)
-        return {"changes": {}, "has_more": False}
+            response = self._pull_responses.pop(0)
+        else:
+            response = {"changes": {}, "has_more": False}
+        response.setdefault("supported_entities", list(load_sync_entities()))
+        return response
 
 
 class FakeSyncRepository:
@@ -104,6 +110,111 @@ class FakeSyncRepository:
 
 
 class SyncWorkerTests(unittest.TestCase):
+    def test_wellbeing_outbox_survives_restart_and_clock_changes(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "activity.db"
+            with ActivityRepository(path, user_id="user", device_id="device") as repo:
+                for created in (
+                    datetime(2026, 12, 2, tzinfo=UTC),
+                    datetime(2026, 12, 2, tzinfo=UTC),
+                    datetime(2026, 1, 1, tzinfo=UTC),
+                ):
+                    repo.save_wellbeing_event(
+                        created_at=created,
+                        reminder_type="water",
+                        action="water_complete",
+                    )
+                expected = [row["uuid"] for row in repo.pending_wellbeing_events(10)]
+                repo.update_sync_state(
+                    last_push_cursor="2027-01-01T00:00:00+00:00|z",
+                    last_pull_cursor=None,
+                )
+
+            with ActivityRepository(path, user_id="user", device_id="device") as repo:
+                entities = list(repo.sync_entities)
+                client = FakeSyncClient(
+                    push_responses=[
+                        {
+                            "supported_entities": entities,
+                            "accepted": {"wellbeing_events": 1},
+                        }
+                        for _ in expected
+                    ],
+                    pull_responses=[
+                        {
+                            "supported_entities": entities,
+                            "changes": {},
+                            "has_more": False,
+                        }
+                    ],
+                )
+                summary = SyncWorker(
+                    repo, client, SyncWorkerSettings(batch_size=1)
+                ).run_once()
+                self.assertEqual(summary["push"]["wellbeing_events"], 3)
+                self.assertEqual(repo.pending_wellbeing_events(10), [])
+                pushed = [
+                    payload["changes"]["wellbeing_events"][0]["uuid"]
+                    for payload in client.push_payloads
+                ]
+                self.assertEqual(pushed, expected)
+                self.assertEqual(
+                    repo.get_sync_state()["last_push_cursor"],
+                    "2027-01-01T00:00:00+00:00|z",
+                )
+
+    def test_wellbeing_outbox_retries_without_advancing_shared_cursor(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            with ActivityRepository(
+                Path(temp_dir) / "activity.db", user_id="user", device_id="device"
+            ) as repository:
+                repository.save_wellbeing_event(
+                    created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                    reminder_type="workout",
+                    action="workout_complete",
+                    exercise_name="Push-ups",
+                    metadata={"reps": 12},
+                )
+                repository.update_sync_state(
+                    last_push_cursor="2026-12-01T00:00:00+00:00|z",
+                    last_pull_cursor=None,
+                )
+                entities = list(repository.sync_entities)
+                client = FakeSyncClient(
+                    push_responses=[{"supported_entities": entities, "accepted": {}}],
+                    pull_responses=[],
+                )
+                worker = SyncWorker(repository, client)
+                with self.assertRaises(RuntimeError):
+                    worker.run_once()
+                self.assertEqual(len(repository.pending_wellbeing_events(10)), 1)
+                client._push_responses.append(
+                    {
+                        "supported_entities": entities,
+                        "accepted": {"wellbeing_events": 1},
+                        "next_push_cursor": "must-not-be-used",
+                    }
+                )
+                client._pull_responses.append(
+                    {
+                        "supported_entities": entities,
+                        "changes": {},
+                        "has_more": False,
+                    }
+                )
+                summary = worker.run_once()
+                self.assertEqual(summary["push"]["wellbeing_events"], 1)
+                self.assertEqual(repository.pending_wellbeing_events(10), [])
+                self.assertEqual(
+                    repository.get_sync_state()["last_push_cursor"],
+                    "2026-12-01T00:00:00+00:00|z",
+                )
+                first = client.push_payloads[0]["changes"]["wellbeing_events"][0]
+                second = client.push_payloads[1]["changes"]["wellbeing_events"][0]
+                self.assertEqual(first["uuid"], second["uuid"])
+                self.assertNotIn("sync_eligible", first)
+                self.assertNotIn("outbox_sequence", first)
+
     def test_worker_accepts_repository_protocol_implementation(self) -> None:
         repository = FakeSyncRepository()
         client = FakeSyncClient(

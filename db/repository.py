@@ -78,6 +78,13 @@ class ActivityRepository:
             "ALTER TABLE work_events ADD COLUMN device_id TEXT",
             "ALTER TABLE work_events ADD COLUMN updated_at TEXT",
             "ALTER TABLE work_events ADD COLUMN deleted_at TEXT",
+            "ALTER TABLE wellbeing_events ADD COLUMN uuid TEXT",
+            "ALTER TABLE wellbeing_events ADD COLUMN user_id TEXT",
+            "ALTER TABLE wellbeing_events ADD COLUMN device_id TEXT",
+            "ALTER TABLE wellbeing_events ADD COLUMN updated_at TEXT",
+            "ALTER TABLE wellbeing_events ADD COLUMN deleted_at TEXT",
+            "ALTER TABLE wellbeing_events ADD COLUMN sync_eligible "
+            "INTEGER NOT NULL DEFAULT 0",
         ]
         for migration in migrations:
             try:
@@ -85,6 +92,11 @@ class ActivityRepository:
                 self._connection.commit()
             except sqlite3.OperationalError:
                 pass  # column already exists
+
+        self._connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_wellbeing_events_uuid "
+            "ON wellbeing_events (uuid)"
+        )
 
         # Create git_activity table if it doesn't exist
         try:
@@ -832,6 +844,10 @@ class ActivityRepository:
             for key, value in payload.items()
             if key in columns and key != definition.local_id
         }
+        if entity == "wellbeing_events":
+            if payload.get(definition.user_id) not in (None, self._user_id):
+                raise ValueError("Wellbeing event belongs to another user")
+            row_values["sync_eligible"] = 1
         row_values[definition.uuid] = row_uuid
         row_values[definition.created_at] = created_at
         row_values[definition.updated_at] = updated_at
@@ -1363,22 +1379,33 @@ class ActivityRepository:
         exercise_name: str | None = None,
         metadata: dict | None = None,
     ) -> int:
-        cursor = self._connection.execute(
-            """
-            INSERT INTO wellbeing_events (
-                created_at, reminder_type, action, exercise_name, metadata
+        event_uuid = str(uuid4())
+        created = _format_datetime(created_at)
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                INSERT INTO wellbeing_events (
+                    created_at, reminder_type, action, exercise_name, metadata,
+                    uuid, user_id, device_id, updated_at, sync_eligible
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                (
+                    created,
+                    reminder_type,
+                    action,
+                    exercise_name,
+                    json.dumps(metadata) if metadata is not None else None,
+                    event_uuid,
+                    self._user_id,
+                    self._device_id,
+                    created,
+                ),
             )
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                _format_datetime(created_at),
-                reminder_type,
-                action,
-                exercise_name,
-                json.dumps(metadata) if metadata is not None else None,
-            ),
-        )
-        self._connection.commit()
+            self._connection.execute(
+                "INSERT INTO wellbeing_sync_outbox (event_uuid) VALUES (?)",
+                (event_uuid,),
+            )
         return int(cursor.lastrowid)
 
     def recent_wellbeing_events(self, limit: int = 50) -> list[sqlite3.Row]:
@@ -1386,10 +1413,11 @@ class ActivityRepository:
             """
             SELECT *
             FROM wellbeing_events
+            WHERE user_id = ? AND deleted_at IS NULL
             ORDER BY created_at DESC, id DESC
             LIMIT ?
             """,
-            (limit,),
+            (self._user_id, limit),
         )
         return list(cursor.fetchall())
 
@@ -1398,9 +1426,11 @@ class ActivityRepository:
             """
             SELECT exercise_name, metadata
             FROM wellbeing_events
-            WHERE reminder_type = ? AND action = ? AND exercise_name IS NOT NULL
+                        WHERE user_id = ? AND deleted_at IS NULL
+                            AND reminder_type = ? AND action = ?
+                            AND exercise_name IS NOT NULL
             """,
-            ("workout", "workout_complete"),
+            (self._user_id, "workout", "workout_complete"),
         )
         records: dict[str, dict[str, int]] = {}
         for row in cursor:
@@ -1416,6 +1446,27 @@ class ActivityRepository:
                     exercise_records = records.setdefault(row["exercise_name"], {})
                     exercise_records[unit] = max(exercise_records.get(unit, 0), value)
         return records
+
+    def pending_wellbeing_events(self, limit: int) -> list[sqlite3.Row]:
+        cursor = self._connection.execute(
+            """
+            SELECT event.*, outbox.sequence AS outbox_sequence
+            FROM wellbeing_sync_outbox AS outbox
+            JOIN wellbeing_events AS event ON event.uuid = outbox.event_uuid
+            WHERE event.user_id = ? AND event.device_id = ?
+            ORDER BY outbox.sequence
+            LIMIT ?
+            """,
+            (self._user_id, self._device_id, limit),
+        )
+        return list(cursor.fetchall())
+
+    def acknowledge_wellbeing_events(self, sequences: list[int]) -> None:
+        with self._connection:
+            self._connection.executemany(
+                "DELETE FROM wellbeing_sync_outbox WHERE sequence = ?",
+                ((sequence,) for sequence in sequences),
+            )
 
     def backup_database(self, backup_dir: str | Path = "backups") -> Path:
         backup_directory = Path(backup_dir)
@@ -1549,7 +1600,7 @@ class ActivityRepository:
             user_column = _quote_sql_identifier(definition.user_id)
             device_column = _quote_sql_identifier(definition.device_id)
             rows = self._connection.execute(
-                f"""SELECT rowid, {created_column} AS created_at
+                f"""SELECT rowid AS __backfill_rowid, {created_column} AS created_at
                     FROM {table}
                     WHERE {uuid_column} IS NULL OR {user_column} IS NULL
                        OR {device_column} IS NULL OR {updated_column} IS NULL"""
@@ -1568,7 +1619,7 @@ class ActivityRepository:
                         self._user_id,
                         self._device_id,
                         created_at,
-                        row["rowid"],
+                        row["__backfill_rowid"],
                     ),
                 )
         self._connection.commit()

@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +14,90 @@ from workgraph.models import ActivitySession
 
 
 class ActivityRepositoryTests(unittest.TestCase):
+    def test_wellbeing_migration_queues_only_new_events(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "activity.db"
+            with sqlite3.connect(db_path) as connection:
+                connection.execute(
+                    "CREATE TABLE wellbeing_events (id INTEGER PRIMARY KEY, "
+                    "created_at TEXT NOT NULL, reminder_type TEXT NOT NULL, "
+                    "action TEXT NOT NULL, exercise_name TEXT, metadata TEXT)"
+                )
+                connection.execute(
+                    "INSERT INTO wellbeing_events (created_at, reminder_type, action) "
+                    "VALUES (?, ?, ?)",
+                    ("2026-01-01T00:00:00+00:00", "water", "water_complete"),
+                )
+            with ActivityRepository(
+                db_path, user_id="user", device_id="device"
+            ) as repo:
+                repo.save_wellbeing_event(
+                    created_at=datetime(2026, 12, 2, tzinfo=UTC),
+                    reminder_type="workout",
+                    action="workout_complete",
+                    exercise_name="Push-ups",
+                    metadata={"reps": 10},
+                )
+            with ActivityRepository(
+                db_path, user_id="user", device_id="device"
+            ) as repo:
+                events = repo._connection.execute(
+                    "SELECT uuid, sync_eligible FROM wellbeing_events ORDER BY id"
+                ).fetchall()
+                queued = repo._connection.execute(
+                    "SELECT event_uuid FROM wellbeing_sync_outbox"
+                ).fetchall()
+            self.assertEqual([row["sync_eligible"] for row in events], [0, 1])
+            self.assertEqual([row["event_uuid"] for row in queued], [events[1]["uuid"]])
+
+    def test_wellbeing_event_and_outbox_write_are_atomic(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            with ActivityRepository(Path(temp_dir) / "activity.db") as repo:
+                repo._connection.execute(
+                    "CREATE TRIGGER reject_wellbeing_queue BEFORE INSERT "
+                    "ON wellbeing_sync_outbox BEGIN SELECT RAISE(ABORT, 'no queue'); END"
+                )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    repo.save_wellbeing_event(
+                        created_at=datetime(2026, 12, 2, tzinfo=UTC),
+                        reminder_type="water",
+                        action="water_complete",
+                    )
+                self.assertEqual(repo.recent_wellbeing_events(), [])
+                self.assertEqual(repo.pending_wellbeing_events(10), [])
+
+    def test_wellbeing_records_ignore_other_users_and_deleted_events(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            with ActivityRepository(
+                Path(temp_dir) / "activity.db", user_id="user", device_id="device"
+            ) as repo:
+                repo.save_wellbeing_event(
+                    created_at=datetime(2026, 12, 2, tzinfo=UTC),
+                    reminder_type="workout",
+                    action="workout_complete",
+                    exercise_name="Push-ups",
+                    metadata={"reps": 10},
+                )
+                repo._connection.execute(
+                    "UPDATE wellbeing_events SET deleted_at = ?", ("2026-12-03",)
+                )
+                repo._connection.execute(
+                    "INSERT INTO wellbeing_events "
+                    "(created_at, reminder_type, action, exercise_name, "
+                    "metadata, user_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        "2026-12-02",
+                        "workout",
+                        "workout_complete",
+                        "Push-ups",
+                        '{"reps": 100}',
+                        "other-user",
+                    ),
+                )
+                self.assertEqual(repo.workout_records(), {})
+                self.assertEqual(repo.recent_wellbeing_events(), [])
+
     def test_repository_saves_session(self) -> None:
         with TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "activity.db"

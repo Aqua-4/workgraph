@@ -129,8 +129,12 @@ Idle prompts require available OS idle data; the existing
 detector does not provide it on macOS.
 
 All wellbeing reminders, controls, notifications, Tk UI, and startup wellbeing
-speech are disabled in `sync-server` mode. Reminder actions are stored locally in
-the `wellbeing_events` table and are not synced or shown in the dashboard.
+speech are disabled in `sync-server` mode. Reminder actions are stored in the
+`wellbeing_events` table. Actions recorded after upgrading the collector sync to
+devices belonging to the same user; earlier history stays on its original device.
+Workout bests include local history and newly synced records. Reminder actions are
+not shown in the dashboard. See [sync rollout notes](../docs/sync/README.md) before
+enabling this across devices.
 
 For Linux idle detection, install `xprintidle`. Desktop notifications and audio
 require a working user session; on Debian-based distributions install it with:

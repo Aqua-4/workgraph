@@ -35,6 +35,10 @@ class SyncRepository(Protocol):
         limit: int = 1000,
     ) -> Iterable[Any]: ...
 
+    def pending_wellbeing_events(self, limit: int) -> list[Any]: ...
+
+    def acknowledge_wellbeing_events(self, sequences: list[int]) -> None: ...
+
     def upsert_sync_entity(self, entity: str, payload: dict[str, Any]) -> None: ...
 
     def mark_deleted(
@@ -133,6 +137,10 @@ class SyncWorker:
             user_id=user_id,
             initial_cursor=push_cursor,
         )
+        if "wellbeing_events" in self.repository.sync_entities:
+            push_summary["wellbeing_events"] = self._push_wellbeing_events(
+                device_id=device_id, user_id=user_id
+            )
         if push_summary["last_cursor"] != push_cursor:
             self.repository.update_sync_state(
                 last_push_cursor=push_summary["last_cursor"],
@@ -183,6 +191,7 @@ class SyncWorker:
                     )
                 ]
                 for entity in entity_names
+                if entity != "wellbeing_events"
             }
 
             if not any(changes.values()):
@@ -232,6 +241,41 @@ class SyncWorker:
             **sent_counts,
             "last_cursor": cursor,
         }
+
+    def _push_wellbeing_events(self, *, device_id: str, user_id: str) -> int:
+        sent = 0
+        while True:
+            rows = self.repository.pending_wellbeing_events(self.settings.batch_size)
+            if not rows:
+                return sent
+            changes = [
+                {
+                    key: value
+                    for key, value in dict(row).items()
+                    if key not in {"id", "sync_eligible", "outbox_sequence"}
+                }
+                for row in rows
+            ]
+            response = self.client.push(
+                {
+                    "device_id": device_id,
+                    "user_id": user_id,
+                    "supported_entities": list(self.repository.sync_entities),
+                    "client_cursor": None,
+                    "batch_id": _new_uuid(),
+                    "changes": {"wellbeing_events": changes},
+                }
+            )
+            self._validate_server_entities(response)
+            accepted = response.get("accepted")
+            if not isinstance(accepted, dict) or accepted.get(
+                "wellbeing_events"
+            ) != len(rows):
+                raise RuntimeError("Sync server did not accept wellbeing events")
+            self.repository.acknowledge_wellbeing_events(
+                [int(row["outbox_sequence"]) for row in rows]
+            )
+            sent += len(rows)
 
     def _pull_changes(
         self,
