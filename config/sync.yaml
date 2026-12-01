@@ -44,3 +44,13 @@ entities:
     deleted_at: deleted_at
     user_id: user_id
     device_id: device_id
+  # Newly recorded wellbeing actions; older events remain local.
+  wellbeing_events:
+    table: wellbeing_events
+    local_id: id
+    uuid: uuid
+    created_at: created_at
+    updated_at: updated_at
+    deleted_at: deleted_at
+    user_id: user_id
+    device_id: device_id

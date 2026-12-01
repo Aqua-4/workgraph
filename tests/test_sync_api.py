@@ -9,6 +9,20 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from api.app import app
+from db.repository import ActivityRepository
+from services.sync_config import load_sync_entities
+from services.sync_worker import SyncWorker, SyncWorkerSettings
+
+
+class ManifestTestClient(TestClient):
+    def post(self, url, *, json=None, **kwargs):
+        if (
+            url in {"/api/sync/v1/push", "/api/sync/v1/pull"}
+            and json is not None
+            and "supported_entities" not in json
+        ):
+            json = {**json, "supported_entities": list(load_sync_entities())}
+        return super().post(url, json=json, **kwargs)
 
 
 class SyncApiTests(unittest.TestCase):
@@ -17,11 +31,179 @@ class SyncApiTests(unittest.TestCase):
         self.db_path = Path(self.temp_dir.name) / "sync-server.db"
         self.patcher = patch("api.app.get_db_path", return_value=self.db_path)
         self.patcher.start()
-        self.client = TestClient(app)
+        self.client = ManifestTestClient(app)
 
     def tearDown(self) -> None:
         self.patcher.stop()
         self.temp_dir.cleanup()
+
+    def test_wellbeing_manifest_rejects_clients_without_capabilities(self) -> None:
+        response = self.client.post(
+            "/api/sync/v1/devices/register",
+            json={
+                "user": {"id": "user-1", "name": "User"},
+                "device": {"id": "device-1", "name": "Device", "type": "work"},
+            },
+        )
+        token = response.json()["device_token"]
+        response = self.client.post(
+            "/api/sync/v1/pull",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "user_id": "user-1",
+                "device_id": "device-1",
+                "supported_entities": None,
+                "cursor": None,
+                "limit": 10,
+            },
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_new_wellbeing_events_sync_and_legacy_stays_local(self) -> None:
+        class ApiClient:
+            def __init__(self, client, token):
+                self.client = client
+                self.headers = {"Authorization": f"Bearer {token}"}
+                self.fail_after_push = False
+
+            def push(self, payload):
+                response = self.client.post(
+                    "/api/sync/v1/push", json=payload, headers=self.headers
+                )
+                if response.status_code != 200:
+                    raise RuntimeError(response.text)
+                if self.fail_after_push:
+                    self.fail_after_push = False
+                    raise RuntimeError("simulated lost acknowledgement")
+                return response.json()
+
+            def pull(self, payload):
+                response = self.client.post(
+                    "/api/sync/v1/pull", json=payload, headers=self.headers
+                )
+                if response.status_code != 200:
+                    raise RuntimeError(response.text)
+                return response.json()
+
+        tokens = {}
+        for device in ("device-a", "device-b"):
+            response = self.client.post(
+                "/api/sync/v1/devices/register",
+                json={
+                    "user": {"id": "user-1", "name": "User"},
+                    "device": {"id": device, "name": device, "type": "work"},
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            tokens[device] = response.json()["device_token"]
+
+        device_a_path = Path(self.temp_dir.name) / "device-a.db"
+        with sqlite3.connect(device_a_path) as connection:
+            connection.execute(
+                "CREATE TABLE wellbeing_events (id INTEGER PRIMARY KEY, "
+                "created_at TEXT NOT NULL, reminder_type TEXT NOT NULL, "
+                "action TEXT NOT NULL, exercise_name TEXT, metadata TEXT)"
+            )
+            connection.execute(
+                "INSERT INTO wellbeing_events VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    1,
+                    "2026-01-01T00:00:00+00:00",
+                    "workout",
+                    "workout_complete",
+                    "Push-ups",
+                    '{"reps": 50}',
+                ),
+            )
+        with (
+            ActivityRepository(
+                device_a_path, user_id="user-1", device_id="device-a"
+            ) as first,
+            ActivityRepository(
+                Path(self.temp_dir.name) / "device-b.db",
+                user_id="user-1",
+                device_id="device-b",
+            ) as second,
+        ):
+            first.save_wellbeing_event(
+                created_at=datetime(2026, 12, 2, tzinfo=UTC),
+                reminder_type="workout",
+                action="workout_complete",
+                exercise_name="Push-ups",
+                metadata={"reps": 12, "verified": False},
+            )
+            first_client = ApiClient(self.client, tokens["device-a"])
+            first_client.fail_after_push = True
+            first_worker = SyncWorker(first, first_client)
+            second_worker = SyncWorker(
+                second, ApiClient(self.client, tokens["device-b"])
+            )
+            with self.assertRaisesRegex(RuntimeError, "lost acknowledgement"):
+                first_worker.run_once()
+            self.assertEqual(len(first.pending_wellbeing_events(100)), 1)
+            first_worker.run_once()
+            second_worker.run_once()
+            self.assertEqual(first.workout_records()["Push-ups"]["reps"], 50)
+            self.assertEqual(second.workout_records()["Push-ups"]["reps"], 12)
+            self.assertEqual(second.pending_wellbeing_events(100), [])
+            remote = second.recent_wellbeing_events()[0]
+            self.assertEqual(remote["device_id"], "device-a")
+            self.assertEqual(remote["sync_eligible"], 1)
+            state = first.get_sync_state()
+            first.update_sync_state(
+                last_push_cursor=None, last_pull_cursor=state["last_pull_cursor"]
+            )
+            self.assertEqual(first_worker.run_once()["push"]["wellbeing_events"], 0)
+            self.assertEqual(len(second.recent_wellbeing_events()), 1)
+
+            second.save_wellbeing_event(
+                created_at=datetime(2026, 12, 2, tzinfo=UTC),
+                reminder_type="workout",
+                action="workout_complete",
+                exercise_name="Push-ups",
+                metadata={"reps": 20},
+            )
+            second_worker.run_once()
+            first_worker.run_once()
+            self.assertEqual(second.workout_records()["Push-ups"]["reps"], 20)
+            self.assertEqual(first.workout_records()["Push-ups"]["reps"], 50)
+            self.assertEqual(len(first.recent_wellbeing_events()), 3)
+            self.assertEqual(len(second.recent_wellbeing_events()), 2)
+
+            own_event = next(
+                row
+                for row in second.recent_wellbeing_events()
+                if row["device_id"] == "device-b"
+            )
+            tombstone = {
+                key: own_event[key]
+                for key in (
+                    "uuid",
+                    "created_at",
+                    "reminder_type",
+                    "action",
+                    "exercise_name",
+                    "metadata",
+                )
+            }
+            tombstone["updated_at"] = "2026-12-03T00:00:00+00:00"
+            tombstone["deleted_at"] = tombstone["updated_at"]
+            response = self.client.post(
+                "/api/sync/v1/push",
+                headers={"Authorization": f"Bearer {tokens['device-b']}"},
+                json={
+                    "device_id": "device-b",
+                    "user_id": "user-1",
+                    "batch_id": "wellbeing-delete",
+                    "client_cursor": None,
+                    "changes": {"wellbeing_events": [tombstone]},
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            second_worker.run_once()
+            first_worker.run_once()
+            self.assertEqual(second.workout_records()["Push-ups"]["reps"], 12)
+            self.assertEqual(len(first.recent_wellbeing_events()), 2)
 
     def test_manifest_only_entity_push_pull_and_tombstone(self) -> None:
         sync_config_path = Path(self.temp_dir.name) / "sync.yaml"
@@ -347,7 +529,25 @@ class SyncApiTests(unittest.TestCase):
                             "created_at": "2026-07-11T10:01:00+00:00",
                             "updated_at": "2026-07-11T10:01:00+00:00",
                             "title": "Note",
-                        }
+                        },
+                        {
+                            "uuid": "journal-2",
+                            "created_at": "2026-07-11T10:02:00+00:00",
+                            "updated_at": "2026-07-11T10:02:00+00:00",
+                            "title": "Another note",
+                        },
+                        {
+                            "uuid": "journal-3",
+                            "created_at": "2026-07-11T10:03:00+00:00",
+                            "updated_at": "2026-07-11T10:03:00+00:00",
+                            "title": "Later note",
+                        },
+                        {
+                            "uuid": "journal-4",
+                            "created_at": "2026-07-11T10:04:00+00:00",
+                            "updated_at": "2026-07-11T10:04:00+00:00",
+                            "title": "Final note",
+                        },
                     ],
                     "daily_reflections": [
                         {
@@ -403,8 +603,68 @@ class SyncApiTests(unittest.TestCase):
             + len(page_2["changes"]["daily_reflections"])
             + len(page_2["changes"]["tombstones"])
         )
-        self.assertEqual(total_2, 1)
-        self.assertFalse(page_2["has_more"])
+        self.assertEqual(total_2, 2)
+        self.assertTrue(page_2["has_more"])
+
+        pull_page_3 = self.client.post(
+            "/api/sync/v1/pull",
+            json={
+                "device_id": "device-1",
+                "user_id": "user-1",
+                "cursor": page_2["next_cursor"],
+                "limit": 2,
+            },
+            headers=auth_headers,
+        )
+        self.assertEqual(pull_page_3.status_code, 200)
+        page_3 = pull_page_3.json()
+        self.assertFalse(page_3["has_more"])
+        rows = [
+            row["uuid"]
+            for page in (page_1, page_2, page_3)
+            for entity in ("sessions", "journal_entries", "daily_reflections")
+            for row in page["changes"][entity]
+        ]
+        self.assertCountEqual(
+            rows,
+            ["sess-1", "journal-1", "journal-2", "journal-3", "journal-4", "refl-1"],
+        )
+        self.assertIn(
+            "journal-4", [row["uuid"] for row in page_3["changes"]["journal_entries"]]
+        )
+
+        repository = MagicMock()
+        repository.sync_entities = load_sync_entities()
+        sync_client = MagicMock()
+        sync_client.pull.side_effect = lambda payload: self.client.post(
+            "/api/sync/v1/pull", json=payload, headers=auth_headers
+        ).json()
+        worker = SyncWorker(repository, sync_client, SyncWorkerSettings(pull_limit=2))
+        summary = worker._pull_changes(
+            device_id="device-1", user_id="user-1", initial_cursor=None
+        )
+        self.assertEqual(summary["pages"], 3)
+        self.assertEqual(summary["journal_entries"], 4)
+        self.assertTrue(
+            any(
+                call.args[0] == "journal_entries"
+                and call.args[1]["uuid"] == "journal-4"
+                for call in repository.upsert_sync_entity.call_args_list
+            )
+        )
+
+        legacy_page = self.client.post(
+            "/api/sync/v1/pull",
+            json={
+                "device_id": "device-1",
+                "user_id": "user-1",
+                "cursor": "2026-07-11T10:01:00+00:00|journal-1",
+                "limit": 1,
+            },
+            headers=auth_headers,
+        )
+        self.assertEqual(legacy_page.status_code, 200)
+        self.assertTrue(legacy_page.json()["has_more"])
 
     def test_sync_health_and_two_device_conflict_resolution(self) -> None:
         register_device_1 = self.client.post(

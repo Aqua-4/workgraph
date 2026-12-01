@@ -14,7 +14,13 @@ class SyncConfigTests(unittest.TestCase):
 
         self.assertEqual(
             set(entities),
-            {"sessions", "journal_entries", "daily_reflections", "work_events"},
+            {
+                "sessions",
+                "journal_entries",
+                "daily_reflections",
+                "work_events",
+                "wellbeing_events",
+            },
         )
         self.assertEqual(entities["sessions"].table, "activity_sessions")
         self.assertEqual(

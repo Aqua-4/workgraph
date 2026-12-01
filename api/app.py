@@ -2150,7 +2150,7 @@ def _list_sync_union_rows(
         query += """
           AND (
                 updated_at > ?
-                OR (updated_at = ? AND id > ?)
+                OR (updated_at = ? AND uuid > ?)
               )
         """
         params.extend([updated_at_cursor, updated_at_cursor, uuid_cursor or ""])
@@ -2174,15 +2174,15 @@ def _count_sync_union_rows_after_cursor(
         FROM sync_entity_records
         WHERE user_id = ?
     """
-    params: list[str] = [user_id]
+    params: list[str | int] = [user_id]
     if ingest_seq_cursor is not None:
         query += " AND COALESCE(ingest_seq, 0) > ?"
-        params.append(str(ingest_seq_cursor))
+        params.append(ingest_seq_cursor)
     elif updated_at_cursor is not None:
         query += """
           AND (
                 updated_at > ?
-                OR (updated_at = ? AND id > ?)
+                OR (updated_at = ? AND uuid > ?)
               )
         """
         params.extend([updated_at_cursor, updated_at_cursor, uuid_cursor or ""])
@@ -3583,7 +3583,9 @@ def get_sync_server_overview(
     }
 
 
-def get_burnout_trends(db_path: Path, as_of: datetime | None = None) -> dict:
+def get_burnout_trends(
+    db_path: Path, as_of: datetime | None = None, user_id: str | None = None
+) -> dict:
     """Summarize local workload and numeric reflection trends without scoring risk."""
     reference = as_of or datetime.now(UTC)
     if reference.tzinfo is None:
@@ -3605,19 +3607,22 @@ def get_burnout_trends(db_path: Path, as_of: datetime | None = None) -> dict:
     activity_days: dict[str, dict[str, float]] = {}
     focus_sessions: dict[str, list[tuple[datetime, datetime, int]]] = {}
     if "activity_sessions" in tables:
+        activity_user_filter = "AND user_id = ?" if user_id else ""
+        activity_params = [
+            datetime.combine(baseline_start, datetime.min.time(), UTC).isoformat(),
+            datetime.combine(period_end, datetime.min.time(), UTC).isoformat(),
+        ]
+        if user_id:
+            activity_params.append(user_id)
         cursor.execute(
-            """
-                 SELECT start_time, end_time, duration_sec, app_name,
-                     window_title, browser_domain
-            FROM activity_sessions
-            WHERE start_time >= ? AND start_time < ?
-              AND is_idle = 0 AND deleted_at IS NULL
-            ORDER BY start_time, id
-            """,
-            (
-                datetime.combine(baseline_start, datetime.min.time(), UTC).isoformat(),
-                datetime.combine(period_end, datetime.min.time(), UTC).isoformat(),
-            ),
+            """SELECT start_time, end_time, duration_sec, app_name,
+                      window_title, browser_domain
+               FROM activity_sessions
+               WHERE start_time >= ? AND start_time < ?
+                 AND is_idle = 0 AND deleted_at IS NULL """
+            + activity_user_filter
+            + " ORDER BY start_time, id",
+            activity_params,
         )
         for row in cursor.fetchall():
             day = row["start_time"][:10]
@@ -3672,12 +3677,19 @@ def get_burnout_trends(db_path: Path, as_of: datetime | None = None) -> dict:
         deleted_filter = (
             "AND deleted_at IS NULL" if "deleted_at" in reflection_columns else ""
         )
+        reflection_user_filter = "AND user_id = ?" if user_id else ""
+        reflection_params = [baseline_start.isoformat(), period_end.isoformat()]
+        if user_id:
+            reflection_params.append(user_id)
         cursor.execute(
-            f"""
+            """
             SELECT date, energy, stress FROM daily_reflections
-            WHERE date >= ? AND date < ? {deleted_filter}
-            """,
-            (baseline_start.isoformat(), period_end.isoformat()),
+            WHERE date >= ? AND date < ?
+            """
+            + deleted_filter
+            + " "
+            + reflection_user_filter,
+            reflection_params,
         )
         reflection_rows = list(cursor.fetchall())
     conn.close()
@@ -4303,6 +4315,51 @@ async def dashboard(
             selected_device_name=str(client_sync_status.get("device_id") or "")
             if client_sync_status
             else device_id,
+        ),
+    )
+
+
+@app.get("/wellbeing", response_class=HTMLResponse)
+async def wellbeing_page(days: int = Query(7)):
+    _ensure_journal_features_enabled()
+    if days not in (7, 30, 90):
+        raise HTTPException(status_code=422, detail="Days must be 7, 30, or 90")
+    db_path = get_db_path()
+    summary = None
+    trends = None
+    reflections = []
+    user_id = None
+    if db_path.exists():
+        from services.reporting import summarize_wellbeing_events
+
+        with sqlite3.connect(db_path) as connection:
+            connection.row_factory = sqlite3.Row
+            user_id, _ = _work_event_sync_identity(connection)
+            summary = summarize_wellbeing_events(db_path, user_id, days)
+            reflections = connection.execute(
+                """SELECT date,
+                      CASE WHEN energy BETWEEN 1 AND 10 THEN energy END AS energy,
+                      CASE WHEN stress BETWEEN 1 AND 10 THEN stress END AS stress
+                 FROM daily_reflections
+                 WHERE user_id = ? AND deleted_at IS NULL
+                   AND date >= ? AND date <= ?
+                   AND (energy BETWEEN 1 AND 10 OR stress BETWEEN 1 AND 10)
+                 ORDER BY date DESC""",
+                (user_id, summary["start_date"], summary["end_date"]),
+            ).fetchall()
+        trends = get_burnout_trends(db_path, user_id=user_id)
+    dashboard_mode = _configured_dashboard_mode()
+    return jinja_env.get_template("wellbeing.html").render(
+        days=days,
+        summary=summary,
+        trends=trends,
+        reflections=reflections,
+        dashboard_mode=dashboard_mode,
+        page_context=_build_dashboard_header_context(
+            dashboard_mode=dashboard_mode,
+            source="local",
+            days=days,
+            selected_user_id=user_id,
         ),
     )
 

@@ -29,6 +29,7 @@ from services.reporting import (
     write_weekly_report,
 )
 from services.service_lock import service_lock
+from services.sync_config import load_sync_entities
 from services.sync_daemon import SyncDaemon, SyncDaemonSettings
 from services.sync_worker import HttpSyncClient, SyncWorker, SyncWorkerSettings
 from services.wellbeing import WellbeingSettings
@@ -1459,10 +1460,12 @@ def run_sync_catchup_command(args: argparse.Namespace) -> None:
         "push_journal_entries": 0,
         "push_daily_reflections": 0,
         "push_work_events": 0,
+        "push_wellbeing_events": 0,
         "pull_sessions": 0,
         "pull_journal_entries": 0,
         "pull_daily_reflections": 0,
         "pull_work_events": 0,
+        "pull_wellbeing_events": 0,
         "pull_tombstones": 0,
     }
 
@@ -1485,21 +1488,25 @@ def run_sync_catchup_command(args: argparse.Namespace) -> None:
             push_journals = int(push.get("journal_entries", 0) or 0)
             push_reflections = int(push.get("daily_reflections", 0) or 0)
             push_work_events = int(push.get("work_events", 0) or 0)
+            push_wellbeing_events = int(push.get("wellbeing_events", 0) or 0)
 
             pull_sessions = int(pull.get("sessions", 0) or 0)
             pull_journals = int(pull.get("journal_entries", 0) or 0)
             pull_reflections = int(pull.get("daily_reflections", 0) or 0)
             pull_work_events = int(pull.get("work_events", 0) or 0)
+            pull_wellbeing_events = int(pull.get("wellbeing_events", 0) or 0)
             pull_tombstones = int(pull.get("tombstones", 0) or 0)
 
             totals["push_sessions"] += push_sessions
             totals["push_journal_entries"] += push_journals
             totals["push_daily_reflections"] += push_reflections
             totals["push_work_events"] += push_work_events
+            totals["push_wellbeing_events"] += push_wellbeing_events
             totals["pull_sessions"] += pull_sessions
             totals["pull_journal_entries"] += pull_journals
             totals["pull_daily_reflections"] += pull_reflections
             totals["pull_work_events"] += pull_work_events
+            totals["pull_wellbeing_events"] += pull_wellbeing_events
             totals["pull_tombstones"] += pull_tombstones
 
             cycle_progress = (
@@ -1507,17 +1514,22 @@ def run_sync_catchup_command(args: argparse.Namespace) -> None:
                 + push_journals
                 + push_reflections
                 + push_work_events
+                + push_wellbeing_events
                 + pull_sessions
                 + pull_journals
                 + pull_reflections
                 + pull_work_events
+                + pull_wellbeing_events
                 + pull_tombstones
             )
 
             print(
                 f"cycle {cycle}: "
-                f"push(s={push_sessions},j={push_journals},r={push_reflections},w={push_work_events}) "
-                f"pull(s={pull_sessions},j={pull_journals},r={pull_reflections},w={pull_work_events},t={pull_tombstones})"
+                f"push(s={push_sessions},j={push_journals},r={push_reflections},"
+                f"w={push_work_events},wellbeing={push_wellbeing_events}) "
+                f"pull(s={pull_sessions},j={pull_journals},r={pull_reflections},"
+                f"w={pull_work_events},wellbeing={pull_wellbeing_events},"
+                f"t={pull_tombstones})"
             )
 
             if cycle_progress == 0:
@@ -1531,8 +1543,12 @@ def run_sync_catchup_command(args: argparse.Namespace) -> None:
     print(f"Cycles run: {cycles_run}")
     print(
         "Totals: "
-        f"push(s={totals['push_sessions']},j={totals['push_journal_entries']},r={totals['push_daily_reflections']},w={totals['push_work_events']}), "
-        f"pull(s={totals['pull_sessions']},j={totals['pull_journal_entries']},r={totals['pull_daily_reflections']},w={totals['pull_work_events']},t={totals['pull_tombstones']})"
+        f"push(s={totals['push_sessions']},j={totals['push_journal_entries']},"
+        f"r={totals['push_daily_reflections']},w={totals['push_work_events']},"
+        f"wellbeing={totals['push_wellbeing_events']}), "
+        f"pull(s={totals['pull_sessions']},j={totals['pull_journal_entries']},"
+        f"r={totals['pull_daily_reflections']},w={totals['pull_work_events']},"
+        f"wellbeing={totals['pull_wellbeing_events']},t={totals['pull_tombstones']})"
     )
 
 
@@ -1559,6 +1575,10 @@ def run_sync_migrate_command(args: argparse.Namespace) -> None:
     print(
         f"Reflections with missing sync metadata: {before['daily_reflections']} -> {after['daily_reflections']}"
     )
+    print(
+        "Wellbeing events with missing sync metadata: "
+        f"{before['wellbeing_events']} -> {after['wellbeing_events']}"
+    )
 
 
 def run_sync_validate_command(args: argparse.Namespace) -> None:
@@ -1578,11 +1598,36 @@ def run_sync_validate_command(args: argparse.Namespace) -> None:
             issues.append(
                 f"activity_sessions rows missing required fields: {session_missing}"
             )
+        if _table_exists(conn, "wellbeing_events"):
+            required = {
+                "uuid",
+                "user_id",
+                "device_id",
+                "created_at",
+                "updated_at",
+                "deleted_at",
+                "sync_eligible",
+            }
+            if not required <= _table_columns(conn, "wellbeing_events"):
+                issues.append(
+                    "wellbeing_events sync schema is missing; run sync migrate"
+                )
+            else:
+                missing = conn.execute(
+                    "SELECT COUNT(*) FROM wellbeing_events WHERE sync_eligible = 1 "
+                    "AND (uuid IS NULL OR user_id IS NULL OR device_id IS NULL "
+                    "OR created_at IS NULL OR updated_at IS NULL)"
+                ).fetchone()[0]
+                if missing:
+                    issues.append(f"wellbeing_events missing sync metadata: {missing}")
+                if not _table_exists(conn, "wellbeing_sync_outbox"):
+                    issues.append("wellbeing sync outbox is missing; run sync migrate")
 
         for table_name in [
             "activity_sessions",
             "journal_entries",
             "daily_reflections",
+            "wellbeing_events",
             "sync_sessions",
             "sync_journal_entries",
             "sync_daily_reflections",
@@ -1673,7 +1718,8 @@ def run_sync_verify_command(args: argparse.Namespace) -> None:
             print("Sync verify: FAIL")
             print("sync_state missing. Run sync migrate/once first.")
             return
-        local_totals = _local_sync_totals(conn)
+        local_totals = _local_sync_totals(conn, user_id=sync_state["user_id"])
+        local_only, pending = _wellbeing_sync_status(conn, sync_state["user_id"])
     finally:
         conn.close()
 
@@ -1694,11 +1740,14 @@ def run_sync_verify_command(args: argparse.Namespace) -> None:
         return
 
     mismatches: list[str] = []
+    if pending:
+        mismatches.append(f"wellbeing_events pending upload: {pending}")
     for field in [
         "sessions",
         "journal_entries",
         "daily_reflections",
         "work_events",
+        "wellbeing_events",
         "active_seconds",
     ]:
         local_value = int(local_totals[field])
@@ -1715,6 +1764,7 @@ def run_sync_verify_command(args: argparse.Namespace) -> None:
 
     if mismatches:
         print("Sync verify: FAIL")
+        print(f"Local-only wellbeing events (excluded): {local_only}")
         for item in mismatches:
             print(f"- {item}")
         return
@@ -1728,8 +1778,10 @@ def run_sync_verify_command(args: argparse.Namespace) -> None:
         f"journal_entries={local_totals['journal_entries']}, "
         f"daily_reflections={local_totals['daily_reflections']}, "
         f"work_events={local_totals['work_events']}, "
+        f"wellbeing_events={local_totals['wellbeing_events']}, "
         f"active_seconds={local_totals['active_seconds']}"
     )
+    print(f"Local-only wellbeing events (excluded): {local_only}")
 
 
 def _read_sync_state(conn: sqlite3.Connection) -> dict[str, str] | None:
@@ -1750,7 +1802,7 @@ def _read_sync_state(conn: sqlite3.Connection) -> dict[str, str] | None:
     }
 
 
-def _local_sync_totals(conn: sqlite3.Connection) -> dict[str, int]:
+def _local_sync_totals(conn: sqlite3.Connection, *, user_id: str) -> dict[str, int]:
     sessions = _count_active_rows(conn, "activity_sessions")
     journals = _count_active_rows(conn, "journal_entries")
     reflections = _count_active_rows(conn, "daily_reflections")
@@ -1761,8 +1813,47 @@ def _local_sync_totals(conn: sqlite3.Connection) -> dict[str, int]:
         "journal_entries": journals,
         "daily_reflections": reflections,
         "work_events": work_events,
+        "wellbeing_events": _count_synced_wellbeing_events(conn, user_id),
         "active_seconds": active_seconds,
     }
+
+
+def _count_synced_wellbeing_events(conn: sqlite3.Connection, user_id: str) -> int:
+    if not _table_exists(conn, "wellbeing_events"):
+        return 0
+    if not {"sync_eligible", "user_id", "deleted_at"} <= _table_columns(
+        conn, "wellbeing_events"
+    ):
+        return 0
+    row = conn.execute(
+        "SELECT COUNT(*) FROM wellbeing_events "
+        "WHERE user_id = ? AND sync_eligible = 1 AND deleted_at IS NULL",
+        (user_id,),
+    ).fetchone()
+    return int(row[0])
+
+
+def _wellbeing_sync_status(conn: sqlite3.Connection, user_id: str) -> tuple[int, int]:
+    if not _table_exists(conn, "wellbeing_events") or not {
+        "sync_eligible",
+        "user_id",
+        "deleted_at",
+    } <= _table_columns(conn, "wellbeing_events"):
+        return (0, 0)
+    local_only = conn.execute(
+        "SELECT COUNT(*) FROM wellbeing_events "
+        "WHERE user_id = ? AND sync_eligible = 0 AND deleted_at IS NULL",
+        (user_id,),
+    ).fetchone()[0]
+    pending = 0
+    if _table_exists(conn, "wellbeing_sync_outbox"):
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM wellbeing_sync_outbox AS outbox "
+            "JOIN wellbeing_events AS event ON event.uuid = outbox.event_uuid "
+            "WHERE event.user_id = ?",
+            (user_id,),
+        ).fetchone()[0]
+    return int(local_only), int(pending)
 
 
 def _count_active_rows(conn: sqlite3.Connection, table_name: str) -> int:
@@ -1811,6 +1902,7 @@ def _pull_server_totals(
         "journal_entries": 0,
         "daily_reflections": 0,
         "work_events": 0,
+        "wellbeing_events": 0,
         "active_seconds": 0,
     }
     truncated = False
@@ -1820,6 +1912,7 @@ def _pull_server_totals(
             {
                 "device_id": device_id,
                 "user_id": user_id,
+                "supported_entities": list(load_sync_entities()),
                 "cursor": cursor,
                 "limit": pull_limit,
             }
@@ -1830,11 +1923,13 @@ def _pull_server_totals(
         journals = changes.get("journal_entries") or []
         reflections = changes.get("daily_reflections") or []
         work_events = changes.get("work_events") or []
+        wellbeing_events = changes.get("wellbeing_events") or []
 
         totals["sessions"] += len(sessions)
         totals["journal_entries"] += len(journals)
         totals["daily_reflections"] += len(reflections)
         totals["work_events"] += len(work_events)
+        totals["wellbeing_events"] += len(wellbeing_events)
         totals["active_seconds"] += sum(
             int(item.get("duration_sec") or 0) for item in sessions
         )
@@ -2129,6 +2224,7 @@ def _count_sync_metadata_gaps(db_path: Path) -> dict[str, int]:
             "activity_sessions": 0,
             "journal_entries": 0,
             "daily_reflections": 0,
+            "wellbeing_events": 0,
         }
 
     conn = sqlite3.connect(db_path)
@@ -2138,6 +2234,7 @@ def _count_sync_metadata_gaps(db_path: Path) -> dict[str, int]:
         counts["activity_sessions"] = _count_table_sync_gaps(conn, "activity_sessions")
         counts["journal_entries"] = _count_table_sync_gaps(conn, "journal_entries")
         counts["daily_reflections"] = _count_table_sync_gaps(conn, "daily_reflections")
+        counts["wellbeing_events"] = _count_table_sync_gaps(conn, "wellbeing_events")
         return counts
     finally:
         conn.close()

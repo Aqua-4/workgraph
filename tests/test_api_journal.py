@@ -376,6 +376,9 @@ class JournalApiTests(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Daily Trend (Last 7 Days)", response.text)
+        self.assertIn('aria-label="Active hours by recorded day"', response.text)
+        self.assertIn("1.00h", response.text)
+        self.assertIn("100.0% of active time", response.text)
         self.assertIn(f">{recent_day.strftime('%a')}</td>", response.text)
         self.assertNotIn(">2026-07-10</td>", response.text)
 
@@ -502,6 +505,119 @@ class JournalApiTests(unittest.TestCase):
             response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("Workload and Wellbeing Trends", response.text)
+
+    def test_wellbeing_page_modes_and_empty_state(self) -> None:
+        for mode in ("standalone", "sync-client"):
+            with patch("api.app._configured_dashboard_mode", return_value=mode):
+                response = self.client.get("/wellbeing?days=30")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Well-being Activity", response.text)
+            self.assertIn(
+                "No reminder responses recorded in this period", response.text
+            )
+            self.assertIn('href="/wellbeing?days=90"', response.text)
+        self.assertEqual(self.client.get("/wellbeing?days=8").status_code, 422)
+        with patch("api.app._configured_dashboard_mode", return_value="sync-server"):
+            self.assertEqual(self.client.get("/wellbeing").status_code, 404)
+            self.assertNotIn('href="/wellbeing"', self.client.get("/").text)
+
+    def test_wellbeing_page_scopes_responses_and_ratings(self) -> None:
+        today = datetime.now(UTC)
+        with sqlite3.connect(self.db_path) as connection:
+            user_id = connection.execute(
+                "SELECT user_id FROM sync_state WHERE id = 1"
+            ).fetchone()[0]
+            connection.execute(
+                "INSERT INTO wellbeing_events "
+                "(created_at, reminder_type, action, exercise_name, metadata, user_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    today.isoformat(),
+                    "workout",
+                    "workout_complete",
+                    "Plank",
+                    '{"duration_seconds": 45}',
+                    user_id,
+                ),
+            )
+            connection.execute(
+                "INSERT INTO wellbeing_events "
+                "(created_at, reminder_type, action, exercise_name, metadata, user_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    today.isoformat(),
+                    "workout",
+                    "workout_complete",
+                    "Other user exercise",
+                    '{"reps": 99}',
+                    "other-user",
+                ),
+            )
+            connection.execute(
+                "INSERT INTO daily_reflections "
+                "(date, energy, stress, created_at, updated_at, user_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    today.date().isoformat(),
+                    8,
+                    3,
+                    today.isoformat(),
+                    today.isoformat(),
+                    user_id,
+                ),
+            )
+        response = self.client.get("/wellbeing")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Plank", response.text)
+        self.assertIn("45", response.text)
+        self.assertNotIn("Other user exercise", response.text)
+        self.assertIn("<td>8</td><td>3</td>", response.text)
+        self.assertIn("More recorded days are needed", response.text)
+        self.assertNotIn(
+            'aria-label="Recorded energy and stress ratings"', response.text
+        )
+
+        previous_day = today - timedelta(days=2)
+        with sqlite3.connect(self.db_path) as connection:
+            connection.execute(
+                "INSERT INTO daily_reflections "
+                "(date, energy, stress, created_at, updated_at, user_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    previous_day.date().isoformat(),
+                    6,
+                    None,
+                    previous_day.isoformat(),
+                    previous_day.isoformat(),
+                    user_id,
+                ),
+            )
+        response = self.client.get("/wellbeing")
+        self.assertIn('aria-label="Recorded energy and stress ratings"', response.text)
+        self.assertIn("6/10", response.text)
+        self.assertIn("Missing dates and ratings are not shown", response.text)
+
+    def test_burnout_trends_can_scope_user(self) -> None:
+        with sqlite3.connect(self.db_path) as connection:
+            for user_id, duration in (("user-a", 3600), ("user-b", 7200)):
+                connection.execute(
+                    """INSERT INTO activity_sessions
+                    (start_time, end_time, duration_sec, app_name, is_idle,
+                     platform, user_id)
+                    VALUES (?, ?, ?, ?, 0, ?, ?)""",
+                    (
+                        "2026-11-25T09:00:00+00:00",
+                        "2026-11-25T10:00:00+00:00",
+                        duration,
+                        "Code",
+                        "linux",
+                        user_id,
+                    ),
+                )
+        trends = get_burnout_trends(
+            self.db_path, datetime(2026, 11, 28, tzinfo=UTC), user_id="user-a"
+        )
+        self.assertEqual(trends["activity_metrics"][0]["recent"], 1.0)
 
     def test_context_switch_rate_uses_session_transitions(self) -> None:
         recent_day = (datetime.now(UTC) - timedelta(days=1)).replace(
