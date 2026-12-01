@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from api.app import app
+from services.sync_config import load_sync_entities
+from services.sync_worker import SyncWorker, SyncWorkerSettings
 
 
 class SyncApiTests(unittest.TestCase):
@@ -347,7 +349,25 @@ class SyncApiTests(unittest.TestCase):
                             "created_at": "2026-07-11T10:01:00+00:00",
                             "updated_at": "2026-07-11T10:01:00+00:00",
                             "title": "Note",
-                        }
+                        },
+                        {
+                            "uuid": "journal-2",
+                            "created_at": "2026-07-11T10:02:00+00:00",
+                            "updated_at": "2026-07-11T10:02:00+00:00",
+                            "title": "Another note",
+                        },
+                        {
+                            "uuid": "journal-3",
+                            "created_at": "2026-07-11T10:03:00+00:00",
+                            "updated_at": "2026-07-11T10:03:00+00:00",
+                            "title": "Later note",
+                        },
+                        {
+                            "uuid": "journal-4",
+                            "created_at": "2026-07-11T10:04:00+00:00",
+                            "updated_at": "2026-07-11T10:04:00+00:00",
+                            "title": "Final note",
+                        },
                     ],
                     "daily_reflections": [
                         {
@@ -403,8 +423,68 @@ class SyncApiTests(unittest.TestCase):
             + len(page_2["changes"]["daily_reflections"])
             + len(page_2["changes"]["tombstones"])
         )
-        self.assertEqual(total_2, 1)
-        self.assertFalse(page_2["has_more"])
+        self.assertEqual(total_2, 2)
+        self.assertTrue(page_2["has_more"])
+
+        pull_page_3 = self.client.post(
+            "/api/sync/v1/pull",
+            json={
+                "device_id": "device-1",
+                "user_id": "user-1",
+                "cursor": page_2["next_cursor"],
+                "limit": 2,
+            },
+            headers=auth_headers,
+        )
+        self.assertEqual(pull_page_3.status_code, 200)
+        page_3 = pull_page_3.json()
+        self.assertFalse(page_3["has_more"])
+        rows = [
+            row["uuid"]
+            for page in (page_1, page_2, page_3)
+            for entity in ("sessions", "journal_entries", "daily_reflections")
+            for row in page["changes"][entity]
+        ]
+        self.assertCountEqual(
+            rows,
+            ["sess-1", "journal-1", "journal-2", "journal-3", "journal-4", "refl-1"],
+        )
+        self.assertIn(
+            "journal-4", [row["uuid"] for row in page_3["changes"]["journal_entries"]]
+        )
+
+        repository = MagicMock()
+        repository.sync_entities = load_sync_entities()
+        sync_client = MagicMock()
+        sync_client.pull.side_effect = lambda payload: self.client.post(
+            "/api/sync/v1/pull", json=payload, headers=auth_headers
+        ).json()
+        worker = SyncWorker(repository, sync_client, SyncWorkerSettings(pull_limit=2))
+        summary = worker._pull_changes(
+            device_id="device-1", user_id="user-1", initial_cursor=None
+        )
+        self.assertEqual(summary["pages"], 3)
+        self.assertEqual(summary["journal_entries"], 4)
+        self.assertTrue(
+            any(
+                call.args[0] == "journal_entries"
+                and call.args[1]["uuid"] == "journal-4"
+                for call in repository.upsert_sync_entity.call_args_list
+            )
+        )
+
+        legacy_page = self.client.post(
+            "/api/sync/v1/pull",
+            json={
+                "device_id": "device-1",
+                "user_id": "user-1",
+                "cursor": "2026-07-11T10:01:00+00:00|journal-1",
+                "limit": 1,
+            },
+            headers=auth_headers,
+        )
+        self.assertEqual(legacy_page.status_code, 200)
+        self.assertTrue(legacy_page.json()["has_more"])
 
     def test_sync_health_and_two_device_conflict_resolution(self) -> None:
         register_device_1 = self.client.post(

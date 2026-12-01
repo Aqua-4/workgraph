@@ -2150,7 +2150,7 @@ def _list_sync_union_rows(
         query += """
           AND (
                 updated_at > ?
-                OR (updated_at = ? AND id > ?)
+                OR (updated_at = ? AND uuid > ?)
               )
         """
         params.extend([updated_at_cursor, updated_at_cursor, uuid_cursor or ""])
@@ -2174,15 +2174,15 @@ def _count_sync_union_rows_after_cursor(
         FROM sync_entity_records
         WHERE user_id = ?
     """
-    params: list[str] = [user_id]
+    params: list[str | int] = [user_id]
     if ingest_seq_cursor is not None:
         query += " AND COALESCE(ingest_seq, 0) > ?"
-        params.append(str(ingest_seq_cursor))
+        params.append(ingest_seq_cursor)
     elif updated_at_cursor is not None:
         query += """
           AND (
                 updated_at > ?
-                OR (updated_at = ? AND id > ?)
+                OR (updated_at = ? AND uuid > ?)
               )
         """
         params.extend([updated_at_cursor, updated_at_cursor, uuid_cursor or ""])
