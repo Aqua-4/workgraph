@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+
+{% block title %}Well-being - WorkGraph{% endblock %}
+{% block nav_wellbeing %}active{% endblock %}
+{% block extra_styles %}
+<style>
+    .wellbeing-comparison { min-width: 720px; }
+    .rating-chart { display: grid; gap: 14px; margin: 16px 0 24px; }
+    .rating-chart__date { font-weight: 600; }
+    .rating-chart__row {
+        display: grid;
+        grid-template-columns: 4rem minmax(0, 1fr) 3rem;
+        gap: 10px;
+        align-items: center;
+        margin-top: 5px;
+        font-size: 0.9rem;
+    }
+    .rating-chart__track { height: 9px; background: var(--bs-secondary-bg); border-radius: 4px; overflow: hidden; }
+    .rating-chart__bar { height: 100%; background: #49b9a3; }
+    .rating-chart__bar--stress { background: #e7a65a; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div>
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+        <h2 class="mb-0">Well-being Activity</h2>
+        <div class="btn-group" role="group" aria-label="Time range">
+            {% for option in (7, 30, 90) %}
+            <a href="/wellbeing?days={{ option }}" class="btn btn-sm {% if days == option %}btn-primary{% else %}btn-outline-primary{% endif %}" {% if days == option %}aria-current="page"{% endif %}>{{ option }} days</a>
+            {% endfor %}
+        </div>
+    </div>
+    {% if summary %}
+    <p class="text-body-secondary">{{ summary.start_date }} to {{ summary.end_date }} UTC · Recorded responses</p>
+    <h3>Reminder Activity</h3>
+    {% if summary.daily %}
+    <div class="table-responsive mb-4">
+        <table class="table table-sm align-middle">
+            <thead><tr><th>Reminder</th><th>Completed</th><th>Snoozed</th><th>Other responses</th></tr></thead>
+            <tbody>
+                <tr><th>Water</th><td>{{ summary.actions.water_complete }}</td><td>{{ summary.actions.water_snooze }}</td><td>-</td></tr>
+                <tr><th>Workout</th><td>{{ summary.actions.workout_complete }}</td><td>{{ summary.actions.workout_snooze }}</td><td>{{ summary.actions.workout_skip }} skipped</td></tr>
+                <tr><th>Idle check</th><td>-</td><td>{{ summary.actions.idle_snooze }}</td><td>{{ summary.actions.idle_working }} working, {{ summary.actions.idle_break }} break</td></tr>
+            </tbody>
+        </table>
+    </div>
+    <details class="mb-4">
+        <summary>Daily responses</summary>
+        <div class="table-responsive">
+            <table class="table table-sm">
+                <thead><tr><th>Date (UTC)</th><th>Responses</th></tr></thead>
+                <tbody>{% for day, actions in summary.daily|dictsort(reverse=true) %}
+                    <tr><td>{{ day }}</td><td>{% for action, count in actions|dictsort %}{{ action|replace('_', ' ')|capitalize }}: {{ count }}{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
+                {% endfor %}</tbody>
+            </table>
+        </div>
+    </details>
+    {% else %}<p class="text-body-secondary">No reminder responses recorded in this period.</p>{% endif %}
+
+    <h3>Exercise</h3>
+    <p class="text-body-secondary">{{ summary.workout_days }} workout days in this period · Self-reported values</p>
+    {% if summary.exercise_counts %}
+    <div class="table-responsive mb-4">
+        <table class="table table-sm"><thead><tr><th>Exercise</th><th>Sessions</th></tr></thead>
+            <tbody>{% for name, count in summary.exercise_counts %}<tr><td>{{ name }}</td><td>{{ count }}</td></tr>{% endfor %}</tbody>
+        </table>
+    </div>
+    {% endif %}
+    {% if summary.exercises %}
+    <div class="table-responsive mb-4">
+        <table class="table table-sm align-middle">
+            <thead><tr><th>Exercise</th><th>Unit</th><th>Sessions with values</th><th>Period total</th><th>Personal best</th></tr></thead>
+            <tbody>{% for exercise in summary.exercises %}
+                <tr><td>{{ exercise.name }}</td><td>{{ 'reps' if exercise.unit == 'reps' else 'seconds' }}</td><td>{{ exercise.count }}</td><td>{{ exercise.total }}</td><td>{{ exercise.best }}</td></tr>
+            {% endfor %}</tbody>
+        </table>
+    </div>
+    {% else %}<p class="text-body-secondary">No exercise values recorded.</p>{% endif %}
+
+    <h3>Work Patterns and Ratings</h3>
+    <p class="text-body-secondary">{{ trends.period_label }}. Meeting time is an activity-based estimate; ratings are self-reported.</p>
+    <div class="table-responsive mb-4">
+        <table class="table table-sm align-middle wellbeing-comparison">
+            <thead><tr><th>Metric</th><th>Recent average</th><th>Baseline</th><th>Change</th><th>Coverage</th></tr></thead>
+            <tbody>{% for metric in trends.activity_metrics + trends.wellbeing_metrics %}
+                <tr><td>{{ metric.label }}</td>
+                    <td>{% if metric.recent is not none %}{{ metric.recent }} {{ metric.unit }}{% else %}-{% endif %}</td>
+                    <td>{% if metric.baseline is not none %}{{ metric.baseline }} {{ metric.unit }}{% else %}-{% endif %}</td>
+                    <td>{% if metric.ready %}{{ '%+.1f'|format(metric.delta) }}{% else %}Not enough data{% endif %}</td>
+                    <td>{{ metric.recent_days }}/7 recent, {{ metric.baseline_days }}/21 baseline</td>
+                </tr>
+            {% endfor %}</tbody>
+        </table>
+    </div>
+    <h3>Energy and Stress</h3>
+    {% if reflections %}
+    {% if reflections|length >= 2 %}
+    <p class="text-body-secondary">Recorded ratings by UTC date. Missing dates and ratings are not shown.</p>
+    <div class="rating-chart" aria-label="Recorded energy and stress ratings">
+        {% for reflection in reflections|reverse %}
+        <div>
+            <div class="rating-chart__date">{{ reflection.date }}</div>
+            {% for label, rating in [('Energy', reflection.energy), ('Stress', reflection.stress)] %}
+            {% if rating is not none %}
+            <div class="rating-chart__row">
+                <span>{{ label }}</span>
+                <div class="rating-chart__track" aria-hidden="true"><div class="rating-chart__bar{% if label == 'Stress' %} rating-chart__bar--stress{% endif %}" style="width: {{ rating * 10 }}%;"></div></div>
+                <span>{{ rating }}/10</span>
+            </div>
+            {% endif %}
+            {% endfor %}
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-body-secondary">More recorded days are needed to compare ratings over time.</p>
+    {% endif %}
+    <div class="table-responsive">
+        <table class="table table-sm"><thead><tr><th>Date</th><th>Energy / 10</th><th>Stress / 10</th></tr></thead>
+            <tbody>{% for reflection in reflections %}<tr><td>{{ reflection.date }}</td><td>{{ reflection.energy if reflection.energy is not none else '-' }}</td><td>{{ reflection.stress if reflection.stress is not none else '-' }}</td></tr>{% endfor %}</tbody>
+        </table>
+    </div>
+    {% else %}<p class="text-body-secondary">No ratings recorded in this period.</p>{% endif %}
+    {% else %}
+    <p class="text-body-secondary">No activity database found yet.</p>
+    {% endif %}
+</div>
+{% endblock %}

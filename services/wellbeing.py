@@ -5,23 +5,26 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class WorkoutExercise(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str = Field(min_length=1)
-    reps: int | None = Field(default=None, gt=0)
-    duration_seconds: int | None = Field(default=None, gt=0)
+    unit: Literal["reps", "duration_seconds"]
 
-    @model_validator(mode="after")
-    def require_reps_or_duration(self) -> WorkoutExercise:
-        if self.reps is None and self.duration_seconds is None:
-            raise ValueError("an exercise must define reps or duration_seconds")
-        if self.reps is not None and self.duration_seconds is not None:
+    @model_validator(mode="before")
+    @classmethod
+    def convert_legacy_exercise(cls, value):
+        if not isinstance(value, dict) or "unit" in value:
+            return value
+        units = [key for key in ("reps", "duration_seconds") if key in value]
+        if len(units) > 1:
             raise ValueError("an exercise cannot define both reps and duration_seconds")
-        return self
+        if not units:
+            return value
+        return {"name": value.get("name"), "unit": units[0]}
 
 
 @dataclass(frozen=True)
@@ -52,13 +55,20 @@ class WellbeingSettings(BaseModel):
     water_interval_minutes: int = Field(default=60, ge=1, le=1440)
     water_snooze_minutes: int = Field(default=15, ge=1, le=1440)
     workout_exercises: tuple[WorkoutExercise, ...] = (
-        WorkoutExercise(name="Push-ups", reps=10),
-        WorkoutExercise(name="Squats", reps=15),
-        WorkoutExercise(name="Jumping jacks", duration_seconds=30),
-        WorkoutExercise(name="Gyroball wrist workout", duration_seconds=60),
+        WorkoutExercise(name="Push-ups", unit="reps"),
+        WorkoutExercise(name="Squats", unit="reps"),
+        WorkoutExercise(name="Jumping jacks", unit="duration_seconds"),
+        WorkoutExercise(name="Gyroball wrist workout", unit="duration_seconds"),
     )
     wellbeing_start_time: time = time(9, 0)
     wellbeing_end_time: time = time(17, 0)
+
+    @field_validator("workout_exercises", mode="before")
+    @classmethod
+    def convert_exercise_mapping(cls, value):
+        if isinstance(value, dict):
+            return tuple({"name": name, "unit": unit} for name, unit in value.items())
+        return value
 
 
 class WellbeingService:
@@ -93,8 +103,12 @@ class WellbeingService:
         if reset_workout:
             self._workout_deadline = None
 
-    def snooze(self) -> None:
-        self.next_reminder = self.work_seconds + self.settings.break_snooze_minutes * 60
+    def snooze(self, minutes: int | None = None) -> None:
+        self.next_reminder = (
+            self.work_seconds
+            + (minutes if minutes is not None else self.settings.break_snooze_minutes)
+            * 60
+        )
 
     @property
     def active_prompt(self) -> WellbeingPrompt | None:
@@ -176,15 +190,20 @@ class WellbeingService:
         tick: float,
         now: datetime,
         exercise_name: str | None = None,
+        snooze_minutes: int | None = None,
+        workout_amount: int | None = None,
     ) -> bool:
         prompt = self.prompt_for_action(action)
         if prompt is None:
+            return False
+        if snooze_minutes is not None and snooze_minutes <= 0:
             return False
 
         if prompt.kind == "idle":
             if action in {"idle_working", "idle_snooze"}:
                 self._idle_snoozed_until = (
-                    tick + self.settings.idle_check_snooze_minutes * 60
+                    tick
+                    + (snooze_minutes or self.settings.idle_check_snooze_minutes) * 60
                 )
             elif action == "idle_break":
                 self._idle_suppressed = True
@@ -192,16 +211,21 @@ class WellbeingService:
                 return False
         elif prompt.kind == "workout":
             if action == "workout_complete":
-                if exercise_name not in {
-                    exercise.name for exercise in self.settings.workout_exercises
-                }:
+                if (
+                    workout_amount is None
+                    or workout_amount <= 0
+                    or exercise_name
+                    not in {
+                        exercise.name for exercise in self.settings.workout_exercises
+                    }
+                ):
                     return False
                 self._workout_deadline = (
                     tick + self.settings.workout_interval_minutes * 60
                 )
             elif action == "workout_snooze":
                 self._workout_deadline = (
-                    tick + self.settings.workout_snooze_minutes * 60
+                    tick + (snooze_minutes or self.settings.workout_snooze_minutes) * 60
                 )
             elif action == "workout_skip":
                 self._workout_skipped_day = self._operating_day(now)
@@ -211,7 +235,9 @@ class WellbeingService:
             if action == "water_complete":
                 self._water_deadline = tick + self.settings.water_interval_minutes * 60
             elif action == "water_snooze":
-                self._water_deadline = tick + self.settings.water_snooze_minutes * 60
+                self._water_deadline = (
+                    tick + (snooze_minutes or self.settings.water_snooze_minutes) * 60
+                )
             else:
                 return False
         else:

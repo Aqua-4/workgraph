@@ -16,7 +16,8 @@
         }
 
         body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            font-family: "Segoe UI", sans-serif;
+            line-height: 1.5;
         }
 
         .container {
@@ -27,8 +28,9 @@
 
         header {
             border-bottom: 1px solid var(--bs-border-color);
-            padding: 20px 0;
-            margin-bottom: 30px;
+            padding: 4px 0;
+            margin-bottom: 16px;
+            background: var(--bs-tertiary-bg);
         }
 
         h1 {
@@ -75,6 +77,8 @@
 
         .card {
             margin-bottom: 20px;
+            padding: 18px;
+            border-radius: 6px;
         }
 
         .stats-grid {
@@ -87,14 +91,14 @@
         .stat-box {
             background: var(--bs-tertiary-bg);
             border: 1px solid var(--bs-border-color);
-            border-radius: 10px;
-            padding: 20px;
+            border-radius: 6px;
+            padding: 16px;
         }
 
         .stat-value {
-            font-size: 2em;
+            font-size: 1.7em;
             font-weight: bold;
-            color: var(--bs-primary);
+            color: var(--bs-emphasis-color);
             margin: 10px 0;
         }
 
@@ -108,7 +112,7 @@
         .metric-card {
             background: var(--bs-tertiary-bg);
             border: 1px solid var(--bs-border-color);
-            border-radius: 14px;
+            border-radius: 6px;
             padding: 18px 20px;
         }
 
@@ -116,12 +120,12 @@
             font-size: 0.76rem;
             font-weight: 700;
             text-transform: uppercase;
-            letter-spacing: 0.08em;
+            letter-spacing: 0;
             color: var(--bs-secondary-color);
         }
 
         .metric-card__value {
-            font-size: clamp(1.7rem, 2vw, 2.3rem);
+            font-size: 1.7rem;
             font-weight: 800;
             color: var(--bs-emphasis-color);
             line-height: 1;
@@ -142,8 +146,8 @@
         .page-context {
             margin-top: 18px;
             padding: 16px 18px;
-            border-radius: 14px;
-            background: var(--bs-tertiary-bg);
+            border-radius: 6px;
+            background: var(--bs-body-bg);
             border: 1px solid var(--bs-border-color);
         }
 
@@ -156,7 +160,7 @@
         .page-context__label {
             font-size: 0.74rem;
             font-weight: 700;
-            letter-spacing: 0.08em;
+            letter-spacing: 0;
             text-transform: uppercase;
             color: var(--bs-secondary-color);
         }
@@ -164,13 +168,14 @@
         .page-context__value {
             color: var(--bs-emphasis-color);
             font-weight: 600;
+            overflow-wrap: anywhere;
         }
 
         .stat-label {
             font-size: 0.9em;
             color: var(--bs-secondary-color);
             text-transform: uppercase;
-            letter-spacing: 1px;
+            letter-spacing: 0;
         }
 
         .bar-chart {
@@ -237,7 +242,7 @@
             color: var(--bs-secondary-color);
             font-size: 0.85em;
             text-transform: uppercase;
-            letter-spacing: 0.5px;
+            letter-spacing: 0;
             border-bottom: 1px solid var(--bs-border-color);
         }
 
@@ -325,6 +330,30 @@
             padding: 10px;
             margin-bottom: 12px;
         }
+
+        main.container-fluid {
+            max-width: 1280px;
+            margin: 0 auto;
+        }
+
+        :focus-visible {
+            outline: 2px solid #6ed6c3;
+            outline-offset: 3px;
+        }
+
+        summary {
+            cursor: pointer;
+        }
+
+        @media (max-width: 575px) {
+            .container { padding: 14px; }
+            .card { padding: 14px; }
+            .form-grid { grid-template-columns: minmax(0, 1fr); }
+            nav a { padding: 6px 8px; }
+            header h1 { font-size: 1.5rem; }
+            .page-context { padding: 12px; }
+            .page-context__value { font-size: 0.85rem; }
+        }
     </style>
     {% block extra_styles %}{% endblock %}
 </head>
@@ -338,6 +367,7 @@
                 <a href="/timeline" class="{% block nav_timeline %}{% endblock %}">Timeline</a>
                 <a href="/goals" class="{% block nav_goals %}{% endblock %}">Goals</a>
                 {% if dashboard_mode != "sync-server" %}
+                <a href="/wellbeing" class="{% block nav_wellbeing %}{% endblock %}">Well-being</a>
                 <a href="/tag-review" class="{% block nav_tag_review %}{% endblock %}">Tag Review</a>
                 <a href="/browser-tag-review" class="{% block nav_browser_tag_review %}{% endblock %}">Browser Tag Review</a>
                 <a href="/journal" class="{% block nav_journal %}{% endblock %}">Journal</a>
@@ -346,23 +376,23 @@
             {% if page_context %}
             <div class="page-context">
                 <div class="row g-2">
-                    <div class="col-12 col-sm-6 col-lg page-context__item">
+                    <div class="col-6 col-lg page-context__item">
                         <span class="page-context__label">Mode</span>
                         <span class="page-context__value">{{ page_context.mode }}</span>
                     </div>
-                    <div class="col-12 col-sm-6 col-lg page-context__item">
+                    <div class="col-6 col-lg page-context__item">
                         <span class="page-context__label">Source</span>
                         <span class="page-context__value">{{ page_context.source }}</span>
                     </div>
-                    <div class="col-12 col-sm-6 col-lg page-context__item">
+                    <div class="col-6 col-lg page-context__item">
                         <span class="page-context__label">User</span>
                         <span class="page-context__value">{{ page_context.user }}</span>
                     </div>
-                    <div class="col-12 col-sm-6 col-lg page-context__item">
+                    <div class="col-6 col-lg page-context__item">
                         <span class="page-context__label">Device</span>
                         <span class="page-context__value">{{ page_context.device }}</span>
                     </div>
-                    <div class="col-12 col-sm-6 col-lg page-context__item">
+                    <div class="col-6 col-lg page-context__item">
                         <span class="page-context__label">Time Range</span>
                         <span class="page-context__value">{{ page_context.time_range }}</span>
                     </div>
@@ -372,9 +402,9 @@
         </div>
     </header>
 
-    <div class="container-fluid px-4">
+    <main class="container-fluid px-3 px-md-4">
         {% block content %}{% endblock %}
-    </div>
+    </main>
 
     <footer>
         <p>WorkGraph — Local-first work telemetry and goal attribution</p>

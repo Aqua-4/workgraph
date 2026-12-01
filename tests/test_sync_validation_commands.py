@@ -1,16 +1,63 @@
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import sqlite3
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from db.repository import ActivityRepository
-from main import run_sync_validate_command, run_sync_verify_command
+from main import (
+    _local_sync_totals,
+    _pull_server_totals,
+    _wellbeing_sync_status,
+    run_sync_validate_command,
+    run_sync_verify_command,
+)
 from workgraph.models import ActivitySession
-from datetime import datetime, timezone
 
 
 class SyncValidationCommandTests(unittest.TestCase):
+    def test_wellbeing_verify_excludes_history_and_reports_outbox(self) -> None:
+        class Client:
+            def __init__(self) -> None:
+                self.payload = None
+
+            def pull(self, payload):
+                self.payload = payload
+                return {"changes": {"wellbeing_events": [{"uuid": "event"}]}}
+
+        with TemporaryDirectory() as temp_dir:
+            with ActivityRepository(
+                Path(temp_dir) / "activity.db", user_id="user", device_id="device"
+            ) as repository:
+                repository._connection.execute(
+                    "INSERT INTO wellbeing_events "
+                    "(created_at, reminder_type, action, user_id, sync_eligible) "
+                    "VALUES (?, ?, ?, ?, 0)",
+                    ("2026-01-01", "water", "water_complete", "user"),
+                )
+                repository.save_wellbeing_event(
+                    created_at=datetime(2026, 12, 2, tzinfo=UTC),
+                    reminder_type="water",
+                    action="water_complete",
+                )
+                connection = repository._connection
+                totals = _local_sync_totals(connection, user_id="user")
+                self.assertEqual(totals["wellbeing_events"], 1)
+                self.assertEqual(_wellbeing_sync_status(connection, "user"), (1, 1))
+
+        client = Client()
+        server_totals, truncated = _pull_server_totals(
+            client=client,
+            device_id="device",
+            user_id="user",
+            pull_limit=10,
+            max_pages=1,
+        )
+        self.assertFalse(truncated)
+        self.assertEqual(server_totals["wellbeing_events"], 1)
+        self.assertIn("wellbeing_events", client.payload["supported_entities"])
+
     def test_sync_validate_passes_for_clean_database(self) -> None:
         with TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)
@@ -32,7 +79,9 @@ class SyncValidationCommandTests(unittest.TestCase):
             )
 
             with patch("builtins.print") as mocked_print:
-                run_sync_validate_command(type("Args", (), {"config": str(config_path)})())
+                run_sync_validate_command(
+                    type("Args", (), {"config": str(config_path)})()
+                )
 
         output = "\n".join(str(call.args[0]) for call in mocked_print.call_args_list)
         self.assertIn("Sync validation: PASS", output)
@@ -46,7 +95,7 @@ class SyncValidationCommandTests(unittest.TestCase):
 
             with ActivityRepository(db_path, identity_path=identity_path) as repository:
                 repository.save_journal_entry(
-                    created_at=datetime(2026, 7, 12, 10, 0, tzinfo=timezone.utc),
+                    created_at=datetime(2026, 7, 12, 10, 0, tzinfo=UTC),
                     start_time=None,
                     end_time=None,
                     title="Note",
@@ -83,7 +132,9 @@ class SyncValidationCommandTests(unittest.TestCase):
             )
 
             with patch("builtins.print") as mocked_print:
-                run_sync_validate_command(type("Args", (), {"config": str(config_path)})())
+                run_sync_validate_command(
+                    type("Args", (), {"config": str(config_path)})()
+                )
 
         output = "\n".join(str(call.args[0]) for call in mocked_print.call_args_list)
         self.assertIn("Sync validation: FAIL", output)
@@ -92,7 +143,9 @@ class SyncValidationCommandTests(unittest.TestCase):
 
     def test_sync_verify_passes_when_totals_match_server(self) -> None:
         class MatchingClient:
-            def __init__(self, *, base_url: str, token: str, timeout_seconds: float = 10.0) -> None:
+            def __init__(
+                self, *, base_url: str, token: str, timeout_seconds: float = 10.0
+            ) -> None:
                 self.base_url = base_url
                 self.token = token
                 self.timeout_seconds = timeout_seconds
@@ -123,8 +176,8 @@ class SyncValidationCommandTests(unittest.TestCase):
             with ActivityRepository(db_path, identity_path=identity_path) as repository:
                 repository.save_session(
                     ActivitySession(
-                        start_time=datetime(2026, 7, 12, 9, 0, tzinfo=timezone.utc),
-                        end_time=datetime(2026, 7, 12, 9, 5, tzinfo=timezone.utc),
+                        start_time=datetime(2026, 7, 12, 9, 0, tzinfo=UTC),
+                        end_time=datetime(2026, 7, 12, 9, 5, tzinfo=UTC),
                         duration_sec=300,
                         app_name="Code",
                         process_name="Code",
@@ -140,7 +193,7 @@ class SyncValidationCommandTests(unittest.TestCase):
                     )
                 )
                 repository.save_journal_entry(
-                    created_at=datetime(2026, 7, 12, 10, 0, tzinfo=timezone.utc),
+                    created_at=datetime(2026, 7, 12, 10, 0, tzinfo=UTC),
                     start_time=None,
                     end_time=None,
                     title="Note",
@@ -181,7 +234,10 @@ class SyncValidationCommandTests(unittest.TestCase):
                 },
             )()
 
-            with patch("main.HttpSyncClient", MatchingClient), patch("builtins.print") as mocked_print:
+            with (
+                patch("main.HttpSyncClient", MatchingClient),
+                patch("builtins.print") as mocked_print,
+            ):
                 run_sync_verify_command(args)
 
         output = "\n".join(str(call.args[0]) for call in mocked_print.call_args_list)
@@ -189,7 +245,9 @@ class SyncValidationCommandTests(unittest.TestCase):
 
     def test_sync_verify_fails_when_totals_do_not_match(self) -> None:
         class MismatchClient:
-            def __init__(self, *, base_url: str, token: str, timeout_seconds: float = 10.0) -> None:
+            def __init__(
+                self, *, base_url: str, token: str, timeout_seconds: float = 10.0
+            ) -> None:
                 self.base_url = base_url
                 self.token = token
                 self.timeout_seconds = timeout_seconds
@@ -215,8 +273,8 @@ class SyncValidationCommandTests(unittest.TestCase):
             with ActivityRepository(db_path, identity_path=identity_path) as repository:
                 repository.save_session(
                     ActivitySession(
-                        start_time=datetime(2026, 7, 12, 9, 0, tzinfo=timezone.utc),
-                        end_time=datetime(2026, 7, 12, 9, 5, tzinfo=timezone.utc),
+                        start_time=datetime(2026, 7, 12, 9, 0, tzinfo=UTC),
+                        end_time=datetime(2026, 7, 12, 9, 5, tzinfo=UTC),
                         duration_sec=300,
                         app_name="Code",
                         process_name="Code",
@@ -257,7 +315,10 @@ class SyncValidationCommandTests(unittest.TestCase):
                 },
             )()
 
-            with patch("main.HttpSyncClient", MismatchClient), patch("builtins.print") as mocked_print:
+            with (
+                patch("main.HttpSyncClient", MismatchClient),
+                patch("builtins.print") as mocked_print,
+            ):
                 run_sync_verify_command(args)
 
         output = "\n".join(str(call.args[0]) for call in mocked_print.call_args_list)

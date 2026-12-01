@@ -169,8 +169,19 @@ CREATE TABLE IF NOT EXISTS wellbeing_events (
     reminder_type TEXT NOT NULL,
     action TEXT NOT NULL,
     exercise_name TEXT,
-    metadata TEXT
+    metadata TEXT,
+    uuid TEXT,
+    user_id TEXT,
+    device_id TEXT,
+    updated_at TEXT,
+    deleted_at TEXT,
+    sync_eligible INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_wellbeing_events_created_at
     ON wellbeing_events (created_at);
+
+CREATE TABLE IF NOT EXISTS wellbeing_sync_outbox (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_uuid TEXT NOT NULL UNIQUE
+);

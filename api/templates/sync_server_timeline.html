@@ -8,7 +8,7 @@
 <style>
     .chart-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
         gap: 16px;
         margin-bottom: 16px;
     }
@@ -85,7 +85,7 @@
 <div>
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
         <h2 class="m-0">Sync Server Timeline</h2>
-        <span class="badge text-bg-secondary">{{ filtered_count }} sessions</span>
+        <span class="badge text-bg-secondary">{{ filtered_count }} matching loaded sessions</span>
     </div>
 
     <div class="card mb-3">
@@ -163,7 +163,7 @@
         <div class="card mb-0">
             <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
                 <h3 class="m-0">Device Activity</h3>
-                <span class="chart-caption">Top devices by active hours</span>
+                <span class="chart-caption">Top devices among up to 2,000 loaded sessions</span>
             </div>
             {% if device_activity %}
             <div class="pie-wrap">
@@ -180,7 +180,7 @@
         <div class="card mb-0">
             <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
                 <h3 class="m-0">Top Applications</h3>
-                <span class="chart-caption">Ranked by active hours</span>
+                <span class="chart-caption">Top apps among up to 2,000 loaded sessions</span>
             </div>
             {% if app_activity %}
             <div class="pie-wrap">
@@ -198,8 +198,7 @@
     <div class="card">
         <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
             <h3 class="m-0">Activity Timeline</h3>
-            <span class="timeline-hint">Showing latest {{ sessions|length }} of {{ filtered_count }} matching
-                sessions.</span>
+            <span class="timeline-hint">Showing {{ sessions|length }} of {{ filtered_count }} matches among up to 2,000 loaded sessions.</span>
         </div>
 
         {% if sessions %}
