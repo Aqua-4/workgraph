@@ -145,6 +145,121 @@ def test_microphone_capture_detector_states() -> None:
         assert get_microphone_capture_state() == MicrophoneCaptureState.UNKNOWN
 
 
+class _FakeCoreAudio:
+    def __init__(
+        self,
+        processes: list[int] | OSError,
+        running_input: dict[int, int] | None = None,
+        default_device: int | OSError = 7,
+        device_running: int = 0,
+    ) -> None:
+        self.processes = processes
+        self.running_input = running_input or {}
+        self.default_device = default_device
+        self.device_running = device_running
+
+    def get_object_ids(self, object_id: int, selector: int) -> list[int]:
+        if isinstance(self.processes, OSError):
+            raise self.processes
+        return self.processes
+
+    def get_u32(self, object_id: int, selector: int) -> int:
+        if selector == _fourcc("piri"):
+            return self.running_input.get(object_id, 0)
+        if selector == _fourcc("dIn "):
+            if isinstance(self.default_device, OSError):
+                raise self.default_device
+            return self.default_device
+        if selector == _fourcc("gone"):
+            return self.device_running
+        raise AssertionError(f"unexpected selector {selector}")
+
+
+def _fourcc(code: str) -> int:
+    return int.from_bytes(code.encode("ascii"), "big")
+
+
+def _macos_capture_state_for(audio: object) -> MicrophoneCaptureState:
+    with (
+        patch("services.microphone_capture.platform.system", return_value="Darwin"),
+        patch("services.microphone_capture._CoreAudio", return_value=audio),
+    ):
+        return get_microphone_capture_state()
+
+
+def test_macos_microphone_capture_states() -> None:
+    # Process API: any process running input is ACTIVE.
+    assert (
+        _macos_capture_state_for(_FakeCoreAudio([10, 11], {11: 1}))
+        == MicrophoneCaptureState.ACTIVE
+    )
+    # Process API: processes present but none capturing is INACTIVE, even if the
+    # default device is running (e.g. playback through a headset).
+    assert (
+        _macos_capture_state_for(_FakeCoreAudio([10], {10: 0}, device_running=1))
+        == MicrophoneCaptureState.INACTIVE
+    )
+    assert (
+        _macos_capture_state_for(_FakeCoreAudio([])) == MicrophoneCaptureState.INACTIVE
+    )
+
+    # Process API unavailable: fall back to the default input device.
+    unsupported = OSError("unsupported")
+    assert (
+        _macos_capture_state_for(_FakeCoreAudio(unsupported, device_running=1))
+        == MicrophoneCaptureState.ACTIVE
+    )
+    assert (
+        _macos_capture_state_for(_FakeCoreAudio(unsupported, device_running=0))
+        == MicrophoneCaptureState.INACTIVE
+    )
+
+    # No usable data anywhere is UNKNOWN.
+    assert (
+        _macos_capture_state_for(_FakeCoreAudio(unsupported, default_device=0))
+        == MicrophoneCaptureState.UNKNOWN
+    )
+    assert (
+        _macos_capture_state_for(
+            _FakeCoreAudio(unsupported, default_device=OSError("failed"))
+        )
+        == MicrophoneCaptureState.UNKNOWN
+    )
+
+    # CoreAudio cannot be loaded.
+    with (
+        patch("services.microphone_capture.platform.system", return_value="Darwin"),
+        patch(
+            "services.microphone_capture._CoreAudio",
+            side_effect=OSError("no CoreAudio"),
+        ),
+    ):
+        assert get_microphone_capture_state() == MicrophoneCaptureState.UNKNOWN
+
+
+def test_unsupported_platform_microphone_capture_is_unknown() -> None:
+    with patch("services.microphone_capture.platform.system", return_value="Windows"):
+        assert get_microphone_capture_state() == MicrophoneCaptureState.UNKNOWN
+
+
+def test_macos_chime_uses_afplay() -> None:
+    delivery = WellbeingDelivery()
+    result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+    with (
+        patch("services.wellbeing_delivery.platform.system", return_value="Darwin"),
+        patch(
+            "services.wellbeing_delivery.shutil.which",
+            side_effect=lambda name: "/usr/bin/afplay" if name == "afplay" else None,
+        ),
+        patch("services.wellbeing_delivery.subprocess.run", return_value=result) as run,
+    ):
+        delivery._play_chime()
+
+    command = run.call_args.args[0]
+    assert command[0] == "/usr/bin/afplay"
+    assert command[1].endswith("hourly_chime.wav")
+
+
 def test_time_announcement_routing_by_capture_state() -> None:
     class DummyDelivery:
         def __init__(self) -> None:

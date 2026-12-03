@@ -93,16 +93,19 @@ class WellbeingDelivery:
         threading.Thread(target=self._play_chime, daemon=True).start()
 
     def _play_chime(self) -> None:
-        if platform.system().lower() != "linux":
-            self._warn_once("chime", "Bundled chime is available only on Linux")
+        system = platform.system().lower()
+        if system == "linux":
+            backends: tuple[str, ...] = ("paplay", "pw-play", "aplay")
+        elif system == "darwin":
+            backends = ("afplay",)
+        else:
+            self._warn_once(
+                "chime", "Bundled chime is available only on Linux and macOS"
+            )
             return
 
         command = next(
-            (
-                found
-                for executable in ("paplay", "pw-play", "aplay")
-                if (found := shutil.which(executable))
-            ),
+            (found for executable in backends if (found := shutil.which(executable))),
             None,
         )
         if command is None:

@@ -187,6 +187,19 @@ inactive. Speech remains the default. When capture is active or cannot be determ
 WorkGraph sends a desktop notification instead and does not play speech or chime.
 Notification sounds remain controlled by the desktop's own settings.
 
+Microphone detection and chime playback are OS-specific:
+
+| OS | Capture detection | Chime playback |
+| --- | --- | --- |
+| Linux | `pactl list source-outputs` (PulseAudio/PipeWire) | `paplay`, `pw-play`, or `aplay` |
+| macOS | CoreAudio: per-process input state (macOS 14.2+), falling back to the default input device | `afplay` |
+| Other | Not available, so notifications are used | Not supported |
+
+On macOS, only device and process state is queried; no audio is captured and no
+microphone permission prompt appears. When the fallback device check is used, a
+headset that is both playing and recording audio may be reported as active, which
+results in a notification instead of the chime.
+
 Linux notification actions support snoozing or marking a break taken when the
 desktop supports them. On any platform, use these commands as a fallback, with
 the same configuration and working directory as the collector:

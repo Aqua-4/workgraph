@@ -8,7 +8,7 @@ This first release detects microphone capture, not meetings. It covers calls, di
 
 ## Phase 1: MVP Scope
 
-- Target Kubuntu/Linux first, matching the current development environment.
+- Target Kubuntu/Linux first, matching the current development environment. macOS support is covered in the macOS section below.
 - Reuse the existing time-announcement scheduler; configure a 60-minute interval for hourly mode.
 - Support the existing speech output and a new bundled chime output. The chime is an optional alternative to TTS.
 - At the scheduled reminder time, check microphone capture state:
@@ -46,13 +46,26 @@ The bundled file makes the waveform consistent, but perceived loudness still dep
 - Verify the WAV asset is packaged, has the intended duration/level, and plays through the selected Linux backend.
 - Manually test on Kubuntu with an active microphone capture session and with no capture session. Confirm notifications follow the desktop's configured sound behavior.
 
+## macOS Support
+
+Capture detection and chime playback dispatch on `platform.system()`, following the same pattern as activity tracking in `collector/platforms.py`:
+
+- Detection (`services/microphone_capture.py`) uses CoreAudio through `ctypes`, with no microphone permission needed:
+  - Primary (macOS 14.2+): any audio process object reporting `kAudioProcessPropertyIsRunningInput` means `ACTIVE`; none means `INACTIVE`.
+  - Fallback: `kAudioDevicePropertyDeviceIsRunningSomewhere` on the default input device. This can report `ACTIVE` for headsets that are only playing audio, which fails safe to a notification.
+  - Any CoreAudio failure, or no default input device, returns `UNKNOWN`.
+- Chime playback (`services/wellbeing_delivery.py`) uses `afplay`, which ships with macOS.
+- Routing in `_announce_time` is unchanged: `INACTIVE` uses speech or chime, while `ACTIVE` and `UNKNOWN` send a notification.
+- Muted-but-joined meetings usually still count as `ACTIVE` because apps keep the input stream open, but this is not guaranteed.
+- Manual validation: with no microphone in use an announcement should play; during a call or recording it should notify instead.
+
 ## Deferred
 
 After the MVP is useful and reliable, consider:
 
 - Meeting-specific window/domain detection for meetings that do not use the microphone.
 - Manual quiet-mode controls.
-- Windows and macOS microphone-capture adapters.
+- Windows microphone-capture adapter.
 - Applying the policy to break, workout, idle, startup, and operational error sounds.
 - Dashboard/tray status, calendar context, or other interruption-aware behavior.
 
