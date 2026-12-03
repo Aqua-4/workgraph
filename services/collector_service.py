@@ -23,6 +23,10 @@ from db.repository import ActivityRepository
 from processor.session_builder import SessionBuilder
 from services.activity_tagger import ActivityTagger
 from services.logging_config import configure_logging as _configure_logging
+from services.microphone_capture import (
+    MicrophoneCaptureState,
+    get_microphone_capture_state,
+)
 from services.wellbeing import WellbeingPrompt, WellbeingService, WellbeingSettings
 from services.wellbeing_delivery import WellbeingDelivery, read_control_commands
 from services.wellbeing_ui import TkWellbeingUI, WellbeingActionValue
@@ -94,6 +98,7 @@ class CollectorService:
             self._break_reminders.put,
             self.wellbeing_delivery.speak,
             max_sample_gap=max(60, settings.poll_interval_seconds * 3),
+            announce_time=self._announce_time,
         )
         self._wellbeing_actions: queue.Queue[tuple[str, WellbeingActionValue]] = (
             queue.Queue(maxsize=16)
@@ -219,6 +224,33 @@ class CollectorService:
                 max(1, round(self.settings.poll_interval_seconds * 1000)),
                 self._collect_tk_tick,
             )
+
+    def _announce_time(self, message: str) -> None:
+        try:
+            capture_state = get_microphone_capture_state()
+        except Exception:
+            LOGGER.warning("Microphone capture detection failed", exc_info=True)
+            capture_state = MicrophoneCaptureState.UNKNOWN
+
+        if capture_state == MicrophoneCaptureState.ACTIVE:
+            self.wellbeing_delivery.notify_reminder("Time announcement", message)
+            return
+        if capture_state == MicrophoneCaptureState.UNKNOWN:
+            LOGGER.warning(
+                "Microphone capture state unknown; using desktop notification"
+            )
+            self.wellbeing_delivery.notify_reminder("Time announcement", message)
+            return
+
+        if self.settings.wellbeing.time_announcement_output == "chime":
+            self.wellbeing_delivery.play_chime()
+        else:
+            wellbeing_service = getattr(self, "wellbeing", None)
+            speaker = getattr(wellbeing_service, "speak", None)
+            if callable(speaker):
+                speaker(message)
+            else:
+                self.wellbeing_delivery.speak(message)
 
     def _announce_started(self) -> None:
         if self.settings.dashboard_mode != "sync-server" and not getattr(

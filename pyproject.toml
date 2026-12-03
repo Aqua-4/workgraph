@@ -50,6 +50,7 @@ packages = ["api", "collector", "db", "processor", "services", "workgraph"]
 [tool.setuptools.package-data]
 api = ["templates/*.html", "static/**/*"]
 collector = ["kwin_window.js"]
+services = ["assets/*.wav"]
 
 [tool.ruff]
 line-length = 88

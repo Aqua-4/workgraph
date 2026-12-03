@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import subprocess
+import wave
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from queue import Queue
@@ -13,6 +14,10 @@ from collector.git_tracker import GitActivity
 from collector.idle_tracker import IdleState
 from main import load_settings
 from services.collector_service import CollectorService, CollectorSettings
+from services.microphone_capture import (
+    MicrophoneCaptureState,
+    get_microphone_capture_state,
+)
 from services.wellbeing import WellbeingPrompt, WellbeingService, WellbeingSettings
 from services.wellbeing_delivery import (
     WellbeingDelivery,
@@ -70,6 +75,22 @@ def test_time_announcements_respect_activity_and_hours() -> None:
     assert len(spoken) == 1
 
 
+def test_hourly_time_announcements_use_sixty_minute_boundaries() -> None:
+    spoken: list[str] = []
+    service = WellbeingService(
+        WellbeingSettings(
+            time_announcements_enabled=True,
+            time_announcement_interval_minutes=60,
+        ),
+        lambda text: None,
+        spoken.append,
+    )
+    now = datetime(2026, 11, 15, 9, 59, 55)
+    service.update(0, now, 0, True, False)
+    service.update(5, now + timedelta(seconds=5), 0, True, False)
+    assert spoken == ["It's 10:00 AM."]
+
+
 def test_time_announcements_continue_when_idle_detection_is_unavailable() -> None:
     spoken: list[str] = []
     service = WellbeingService(
@@ -81,6 +102,121 @@ def test_time_announcements_continue_when_idle_detection_is_unavailable() -> Non
     service.update(0, now, 0, False, False)
     service.update(5, now + timedelta(seconds=5), 0, False, False)
     assert spoken == ["It's 9:30 AM."]
+
+
+def test_microphone_capture_detector_states() -> None:
+    active = subprocess.CompletedProcess(
+        [], 0, stdout="41\talsa_input.active\n", stderr=""
+    )
+    inactive = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+    failed = subprocess.CompletedProcess([], 1, stdout="", stderr="failed")
+
+    with (
+        patch("services.microphone_capture.platform.system", return_value="Linux"),
+        patch(
+            "services.microphone_capture.shutil.which", return_value="/usr/bin/pactl"
+        ),
+        patch("services.microphone_capture.subprocess.run", return_value=active),
+    ):
+        assert get_microphone_capture_state() == MicrophoneCaptureState.ACTIVE
+
+    with (
+        patch("services.microphone_capture.platform.system", return_value="Linux"),
+        patch(
+            "services.microphone_capture.shutil.which", return_value="/usr/bin/pactl"
+        ),
+        patch("services.microphone_capture.subprocess.run", return_value=inactive),
+    ):
+        assert get_microphone_capture_state() == MicrophoneCaptureState.INACTIVE
+
+    with (
+        patch("services.microphone_capture.platform.system", return_value="Linux"),
+        patch(
+            "services.microphone_capture.shutil.which", return_value="/usr/bin/pactl"
+        ),
+        patch("services.microphone_capture.subprocess.run", return_value=failed),
+    ):
+        assert get_microphone_capture_state() == MicrophoneCaptureState.UNKNOWN
+
+    with (
+        patch("services.microphone_capture.platform.system", return_value="Linux"),
+        patch("services.microphone_capture.shutil.which", return_value=None),
+    ):
+        assert get_microphone_capture_state() == MicrophoneCaptureState.UNKNOWN
+
+
+def test_time_announcement_routing_by_capture_state() -> None:
+    class DummyDelivery:
+        def __init__(self) -> None:
+            self.speech: list[str] = []
+            self.chimes = 0
+            self.notifications: list[tuple[str, str]] = []
+
+        def speak(self, message: str) -> None:
+            self.speech.append(message)
+
+        def play_chime(self) -> None:
+            self.chimes += 1
+
+        def notify_reminder(self, title: str, message: str) -> None:
+            self.notifications.append((title, message))
+
+    class DummyCollector:
+        def __init__(self, output: str) -> None:
+            self.settings = type("Settings", (), {})()
+            self.settings.wellbeing = WellbeingSettings(
+                time_announcements_enabled=True,
+                time_announcement_output=output,
+            )
+            self.wellbeing_delivery = DummyDelivery()
+
+    for output in ("speech", "chime"):
+        collector = DummyCollector(output)
+        with patch(
+            "services.collector_service.get_microphone_capture_state",
+            return_value=MicrophoneCaptureState.INACTIVE,
+        ):
+            CollectorService._announce_time(collector, "It's 10:00 AM.")
+        if output == "speech":
+            assert collector.wellbeing_delivery.speech == ["It's 10:00 AM."]
+            assert collector.wellbeing_delivery.chimes == 0
+        else:
+            assert collector.wellbeing_delivery.speech == []
+            assert collector.wellbeing_delivery.chimes == 1
+        assert collector.wellbeing_delivery.notifications == []
+
+    for capture_state in (
+        MicrophoneCaptureState.ACTIVE,
+        MicrophoneCaptureState.UNKNOWN,
+    ):
+        collector = DummyCollector("chime")
+        with patch(
+            "services.collector_service.get_microphone_capture_state",
+            return_value=capture_state,
+        ):
+            CollectorService._announce_time(collector, "It's 10:00 AM.")
+        assert collector.wellbeing_delivery.speech == []
+        assert collector.wellbeing_delivery.chimes == 0
+        assert collector.wellbeing_delivery.notifications == [
+            ("Time announcement", "It's 10:00 AM.")
+        ]
+
+
+def test_bundled_chime_asset_properties() -> None:
+    path = Path("services/assets/hourly_chime.wav")
+    with wave.open(str(path), "rb") as wav:
+        assert wav.getnchannels() == 1
+        assert wav.getsampwidth() == 2
+        assert wav.getcomptype() == "NONE"
+        assert 0.100 <= wav.getnframes() / wav.getframerate() <= 0.200
+        frames = wav.readframes(wav.getnframes())
+
+    samples = [
+        int.from_bytes(frames[index : index + 2], "little", signed=True)
+        for index in range(0, len(frames), 2)
+    ]
+    peak_ratio = max(abs(sample) for sample in samples) / 32767
+    assert 0.10 <= peak_ratio <= 0.20
 
 
 def test_sleep_gap_does_not_count_as_work_or_announce() -> None:
@@ -172,6 +308,8 @@ def test_invalid_wellbeing_settings_rejected() -> None:
         WellbeingSettings(break_work_minutes=0)
     with pytest.raises(ValidationError):
         WellbeingSettings(time_announcement_interval_minutes=1441)
+    with pytest.raises(ValidationError):
+        WellbeingSettings(time_announcement_output="beep")
     with pytest.raises(ValidationError):
         WellbeingSettings(idle_check_minutes=0)
     with pytest.raises(ValidationError):

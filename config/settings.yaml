@@ -13,6 +13,8 @@ break_idle_minutes: 5
 time_announcements_enabled: true
 time_announcement_interval_minutes: 30
 time_announcement_active_only: true
+# Scheduled time-announcement output: "speech" or "chime".
+time_announcement_output: speech
 # Local operating window in HH:MM; due prompts wait for the next opening.
 wellbeing_start_time: "00:00"
 wellbeing_end_time: "23:00"

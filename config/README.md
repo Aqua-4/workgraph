@@ -160,6 +160,8 @@ break_work_minutes: 50
 time_announcements_enabled: true
 time_announcement_interval_minutes: 30
 time_announcement_active_only: true
+# Scheduled time announcements use speech unless chime is selected.
+time_announcement_output: speech
 wellbeing_start_time: "09:00"
 wellbeing_end_time: "18:00"
 ```
@@ -171,6 +173,19 @@ but continue when idle detection is unavailable. Break reminders also operate ou
 these hours and use elapsed time independently of idle detection and screen locks.
 Marking a break taken resets the break timer; the legacy `break_idle_minutes` setting
 is retained for compatibility but does not affect scheduled reminders.
+
+To enable the hourly bundled chime, set:
+
+```yaml
+time_announcements_enabled: true
+time_announcement_interval_minutes: 60
+time_announcement_output: chime
+```
+
+The chime is used only for scheduled time announcements when microphone capture is
+inactive. Speech remains the default. When capture is active or cannot be determined,
+WorkGraph sends a desktop notification instead and does not play speech or chime.
+Notification sounds remain controlled by the desktop's own settings.
 
 Linux notification actions support snoozing or marking a break taken when the
 desktop supports them. On any platform, use these commands as a fallback, with

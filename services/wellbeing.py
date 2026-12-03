@@ -45,6 +45,7 @@ class WellbeingSettings(BaseModel):
     time_announcements_enabled: bool = False
     time_announcement_interval_minutes: int = Field(default=30, ge=1, le=1440)
     time_announcement_active_only: bool = True
+    time_announcement_output: Literal["speech", "chime"] = "speech"
     idle_check_enabled: bool = False
     idle_check_minutes: int = Field(default=10, ge=1, le=1440)
     idle_check_snooze_minutes: int = Field(default=5, ge=1, le=1440)
@@ -78,10 +79,12 @@ class WellbeingService:
         notify: Callable[[str], None],
         speak: Callable[[str], None],
         max_sample_gap: float = 60,
+        announce_time: Callable[[str], None] | None = None,
     ) -> None:
         self.settings = settings
         self.notify = notify
         self.speak = speak
+        self.announce_time = announce_time or speak
         self.max_sample_gap = max_sample_gap
         self.work_seconds = 0.0
         self.next_reminder = settings.break_work_minutes * 60.0
@@ -335,7 +338,7 @@ class WellbeingService:
                 and key != self._last_announcement
             ):
                 self._last_announcement = key
-                self.speak(now.strftime("It's %I:%M %p.").replace(" 0", " "))
+                self.announce_time(now.strftime("It's %I:%M %p.").replace(" 0", " "))
 
         self._previous_announcement_tick = tick
         self._previous_wall = now

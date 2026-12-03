@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from importlib import import_module
+from importlib import import_module, resources
 from pathlib import Path
 
 LOGGER = logging.getLogger(__name__)
@@ -88,6 +88,41 @@ class WellbeingDelivery:
         threading.Thread(
             target=self._notify_reminder, args=(title, message), daemon=True
         ).start()
+
+    def play_chime(self) -> None:
+        threading.Thread(target=self._play_chime, daemon=True).start()
+
+    def _play_chime(self) -> None:
+        if platform.system().lower() != "linux":
+            self._warn_once("chime", "Bundled chime is available only on Linux")
+            return
+
+        command = next(
+            (
+                found
+                for executable in ("paplay", "pw-play", "aplay")
+                if (found := shutil.which(executable))
+            ),
+            None,
+        )
+        if command is None:
+            self._warn_once("chime", "No supported WAV playback backend is installed")
+            return
+
+        try:
+            asset = resources.files("services").joinpath("assets", "hourly_chime.wav")
+            with resources.as_file(asset) as asset_path:
+                result = subprocess.run(
+                    [command, str(asset_path)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+            if result.returncode != 0:
+                self._warn_once("chime", "Could not play bundled chime")
+        except (OSError, subprocess.SubprocessError):
+            self._warn_once("chime", "Could not play bundled chime")
 
     def _notify_reminder(self, title: str, message: str) -> None:
         system = platform.system().lower()
